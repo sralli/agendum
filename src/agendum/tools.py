@@ -1,4 +1,4 @@
-"""MCP tool registrations — 11 tools from pm_init through pm_learn."""
+"""MCP tool registrations — 14 tools from pm_init through pm_supersede."""
 
 from __future__ import annotations
 
@@ -13,6 +13,16 @@ from agendum.task_graph import (
     topological_levels,
 )
 
+_XML_NOISE = re.compile(
+    r"</?(?:invoke|parameter|decisions|patterns|antml:\w+)[^>]*>",
+    re.IGNORECASE,
+)
+
+
+def _sanitize(text: str) -> str:
+    """Strip XML/tool-call fragments that leak into memory fields."""
+    return _XML_NOISE.sub("", text).strip()
+
 
 def _parse_csv(value: str) -> list[str]:
     """Parse comma-separated string into list, stripping whitespace."""
@@ -22,7 +32,7 @@ def _parse_csv(value: str) -> list[str]:
 
 
 def register(mcp, stores, enricher) -> None:  # noqa: C901
-    """Register all 11 v2 MCP tools on the given FastMCP instance."""
+    """Register all 14 v2 MCP tools on the given FastMCP instance."""
 
     # ── 1. pm_init ──────────────────────────────────────────────────────
     @mcp.tool(
@@ -126,10 +136,12 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
                 for _ts, item_id, msg in all_progress[:3]:
                     lines.append(f"- [{item_id}] {msg}")
 
-            # Last 3 memory entries from "decisions" scope
-            decisions = stores.memory.read("decisions")
-            if decisions:
-                dec_lines = [line.strip() for line in decisions.splitlines() if line.strip()]
+            # Memory content (read once, reused for recent decisions + health)
+            decisions_content = stores.memory.read("decisions") or ""
+            patterns_content = stores.memory.read("patterns") or ""
+
+            if decisions_content:
+                dec_lines = [line.strip() for line in decisions_content.splitlines() if line.strip()]
                 lines.append("\n**Recent Decisions:**")
                 for d in dec_lines[-3:]:
                     lines.append(d if d.startswith("-") else f"- {d}")
@@ -138,6 +150,21 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
             suggested = suggest_next_task(items)
             if suggested:
                 lines.append(f"\n**Suggested Next:** {suggested.id} — {suggested.title}")
+
+            # Memory health
+            dec_count = sum(1 for line in decisions_content.splitlines() if line.strip().startswith("- "))
+            pat_count = sum(1 for line in patterns_content.splitlines() if line.strip().startswith("- "))
+            global_learnings = stores.learnings.list_learnings()
+            proj_learnings = stores.learnings.list_project_learnings(project) if project else []
+            corrupt = sum(
+                1 for line in (decisions_content + "\n" + patterns_content).splitlines() if _XML_NOISE.search(line)
+            )
+            lines.append(
+                f"\n**Memory:** {dec_count} decisions · {pat_count} patterns"
+                f" · {len(global_learnings)} global learnings · {len(proj_learnings)} project learnings"
+            )
+            if corrupt > 0:
+                lines.append(f"  WARNING: {corrupt} corrupted entries — run pm_consolidate()")
 
             return "\n".join(lines) + f'\n\n> Next: pm_next("{project}") to get a scoped work package'
         except Exception as e:
@@ -354,22 +381,38 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
                     existing = list(item.decisions)
                     existing.extend(decision_list)
                     stores.board.update_item(project, item_id, decisions=existing)
-                # Append to memory
+                # Append to memory (sanitized)
                 for d in decision_list:
-                    stores.memory.append("decisions", d, author="agent")
+                    stores.memory.append("decisions", _sanitize(d), author="agent")
 
-            # Handle patterns
+            # Handle patterns (sanitized)
             pattern_list = _parse_csv(patterns)
             for p in pattern_list:
-                stores.memory.append("patterns", p, author="agent")
+                stores.memory.append("patterns", _sanitize(p), author="agent")
 
-            # Handle learnings (project-scoped)
+            # Keep search index fresh for decisions/patterns
+            if decision_list or pattern_list:
+                for scope in ("decisions", "patterns"):
+                    scope_path = stores.memory._scope_path(scope)
+                    if scope_path.exists():
+                        stores.search_index.upsert_memory(
+                            scope, scope_path.read_text(encoding="utf-8"), scope_path.stat().st_mtime
+                        )
+
+            # Handle learnings (project-scoped, sanitized)
             learning_list = _parse_csv(learnings)
             if learning_list:
                 item = stores.board.get_item(project, item_id)
                 item_tags = list(item.tags) if item else []
                 for entry in learning_list:
-                    stores.learnings.add_learning(entry, item_tags, project=project)
+                    learning_id = stores.learnings.add_learning(_sanitize(entry), item_tags, project=project)
+                    # Keep search index fresh
+                    target_dir = (
+                        stores.learnings._project_learnings_dir(project) if project else stores.learnings.learnings_dir
+                    )
+                    learning_path = target_dir / f"{learning_id}.md"
+                    if learning_path.exists():
+                        stores.search_index.upsert_learning(learning_path, project or "", learning_path.stat().st_mtime)
 
             # Resolve completions — unblock dependents
             all_items = stores.board.list_items(project)
@@ -466,11 +509,111 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
             learning_id = stores.learnings.add_learning(
                 content, tag_list, source_project or None, project=project or None
             )
+            # Keep search index fresh
+            target_dir = stores.learnings._project_learnings_dir(project) if project else stores.learnings.learnings_dir
+            learning_path = target_dir / f"{learning_id}.md"
+            if learning_path.exists():
+                stores.search_index.upsert_learning(learning_path, project or "", learning_path.stat().st_mtime)
             scope_label = f"project '{project}'" if project else "global"
             return (
                 f"Learning {learning_id} added ({scope_label})."
                 + '\n\n> Next: Continue working or pm_next("project") for the next task'
             )
+        except Exception as e:
+            return f"Error: {e}"
+
+    # ── 12. pm_search ───────────────────────────────────────────────────
+    @mcp.tool(
+        description="Search all agendum knowledge — memory, learnings, completed board items. Uses ranked full-text search with porter stemming (auth matches authentication, etc). Filter by source_type ('memory', 'learning', 'board_item') or project slug."
+    )
+    def pm_search(query: str, project: str = "", source_type: str = "", limit: int = 10) -> str:
+        try:
+            results = stores.search_index.search(
+                query,
+                limit=limit,
+                source_type=source_type or None,
+                project=project or None,
+            )
+            if not results:
+                return "No matches found."
+            lines = [f"**Search results for '{query}':**\n"]
+            for r in results:
+                tag_str = f" [{', '.join(r.tags)}]" if r.tags else ""
+                proj_str = f" ({r.project})" if r.project else ""
+                lines.append(f"- **{r.source_id}**{proj_str}{tag_str}: {r.content[:200]}")
+            return "\n".join(lines)
+        except Exception as e:
+            return f"Error: {e}"
+
+    # ── 13. pm_consolidate ──────────────────────────────────────────────
+    @mcp.tool(
+        description="Clean up memory corruption and near-duplicate learnings. Strips XML/tool-call fragments from memory scopes, finds near-duplicate learnings (same 50-char prefix) and marks extras as superseded, then rebuilds the search index. Call when pm_status reports corrupted entries or after large import operations."
+    )
+    def pm_consolidate(project: str = "") -> str:
+        try:
+            changes: list[str] = []
+
+            # Strip XML corruption from memory scopes
+            for scope in ("decisions", "patterns"):
+                content = stores.memory.read(scope)
+                if not content:
+                    continue
+                all_lines = content.splitlines()
+                clean_lines = [line for line in all_lines if not _XML_NOISE.search(line)]
+                removed = len(all_lines) - len(clean_lines)
+                if removed > 0:
+                    clean_text = "\n".join(clean_lines)
+                    stores.memory.write(scope, clean_text)
+                    scope_path = stores.memory._scope_path(scope)
+                    stores.search_index.upsert_memory(scope, clean_text, scope_path.stat().st_mtime)
+                    changes.append(f"Stripped {removed} corrupted line(s) from '{scope}'")
+
+            # Find near-duplicate learnings across global + project scopes
+            seen_prefixes: dict[str, str] = {}
+            duplicates_found = 0
+            scopes: list[tuple[list[dict], str | None]] = [
+                (stores.learnings.list_learnings(include_superseded=False), None),
+            ]
+            if project:
+                scopes.append((stores.learnings.list_project_learnings(project, include_superseded=False), project))
+            for learnings_list, scope_proj in scopes:
+                for learning in learnings_list:
+                    lid = learning["id"]
+                    prefix = learning["content"][:50].strip().lower()
+                    if prefix in seen_prefixes:
+                        stores.learnings.supersede_learning(lid, project=scope_proj)
+                        db_id = f"learning:{scope_proj}:{lid}" if scope_proj else f"learning:{lid}"
+                        stores.search_index._mark_superseded(db_id)
+                        duplicates_found += 1
+                    else:
+                        seen_prefixes[prefix] = lid
+
+            if duplicates_found > 0:
+                changes.append(f"Superseded {duplicates_found} near-duplicate learning(s)")
+
+            # Rebuild index
+            stores.search_index.rebuild(incremental=False)
+
+            if not changes:
+                return "Memory is clean — no changes needed."
+            return "Consolidation complete:\n" + "\n".join(f"- {c}" for c in changes)
+        except Exception as e:
+            return f"Error: {e}"
+
+    # ── 14. pm_supersede ────────────────────────────────────────────────
+    @mcp.tool(
+        description="Soft-invalidate a learning by marking it superseded. The entry is excluded from all future searches. Pass entry_id (e.g. 'learning-003'), optional project slug for project-scoped learnings, and optional reason describing what superseded it."
+    )
+    def pm_supersede(entry_id: str, project: str = "", reason: str = "") -> str:
+        try:
+            stores.learnings.supersede_learning(
+                entry_id,
+                project=project or None,
+                superseded_by=reason or None,
+            )
+            db_id = f"learning:{project}:{entry_id}" if project else f"learning:{entry_id}"
+            stores.search_index._mark_superseded(db_id)
+            return f"Learning {entry_id} superseded."
         except Exception as e:
             return f"Error: {e}"
 

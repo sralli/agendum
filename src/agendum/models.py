@@ -124,3 +124,16 @@ class WorkPackage(BaseModel):
     pointers: list[str] = Field(default_factory=list)
     complexity: str = ""  # trivial, small, medium, large
     estimated_scope: str = ""  # human-readable one-liner
+
+
+class SearchResult(BaseModel):
+    id: str
+    source_type: str  # 'memory', 'learning', 'board_item'
+    source_id: str  # 'decisions', 'learning-001', etc.
+    project: str = ""
+    content: str
+    tags: list[str] = Field(default_factory=list)
+    score: float = 0.0
+    created_at: str = ""
+    last_accessed: str = ""
+    access_count: int = 0

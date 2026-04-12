@@ -8,7 +8,7 @@ from mcp.server.fastmcp import FastMCP
 
 from agendum.config import resolve_root
 from agendum.enrichment.pipeline import ContextEnricher
-from agendum.enrichment.sources import DependencySource, MemorySource, ProjectLearningsSource, ProjectRulesSource
+from agendum.enrichment.sources import DependencySource, LearningsSource, MemorySource, ProjectRulesSource
 from agendum.store.board_store import BoardStore
 from agendum.store.learnings_store import LearningsStore
 from agendum.store.memory_store import MemoryStore
@@ -25,6 +25,7 @@ class _Stores:
         self._project: ProjectStore | None = None
         self._memory: MemoryStore | None = None
         self._learnings: LearningsStore | None = None
+        self._search_index = None
         self._initialized = False
 
     @property
@@ -72,6 +73,16 @@ class _Stores:
             self._learnings = LearningsStore(self.root)
         return self._learnings
 
+    @property
+    def search_index(self):
+        self._ensure_initialized()
+        if self._search_index is None:
+            from agendum.store.search_index import SearchIndex
+
+            self._search_index = SearchIndex(self.root)
+            self._search_index.ensure_fresh()
+        return self._search_index
+
 
 stores = _Stores()
 
@@ -86,9 +97,9 @@ class _LazyEnricher:
         if self._inner is None:
             self._inner = ContextEnricher()
             self._inner.register(ProjectRulesSource(stores.root))
-            self._inner.register(MemorySource(stores.memory))
+            self._inner.register(MemorySource(stores.search_index))
             self._inner.register(DependencySource(stores.board))
-            self._inner.register(ProjectLearningsSource(stores.learnings))
+            self._inner.register(LearningsSource(stores.search_index))
         return self._inner
 
     def enrich(self, *args, **kwargs):

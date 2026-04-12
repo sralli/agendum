@@ -209,6 +209,55 @@ def snapshot(ctx: click.Context) -> None:
         click.echo(f"{proj}: {' · '.join(parts)}{stall_note}")
 
 
+@cli.group()
+def memory() -> None:
+    """Memory management commands."""
+
+
+@memory.command()
+@click.pass_context
+def cleanup(ctx: click.Context) -> None:
+    """Strip XML corruption from decisions.md and patterns.md."""
+    from agendum.tools import _XML_NOISE
+
+    root = ctx.obj["root"]
+    memory_dir = root / "memory"
+    cleaned_total = 0
+    for scope in ("decisions", "patterns"):
+        path = memory_dir / f"{scope}.md"
+        if not path.exists():
+            continue
+        original = path.read_text(encoding="utf-8")
+        cleaned_lines = []
+        for line in original.splitlines():
+            if line.strip().startswith("- [") or not _XML_NOISE.search(line):
+                cleaned_lines.append(line)
+        cleaned = "\n".join(cleaned_lines)
+        if cleaned != original:
+            path.write_text(cleaned, encoding="utf-8")
+            removed = len(original.splitlines()) - len(cleaned_lines)
+            click.echo(f"{scope}.md: removed {removed} corrupted lines")
+            cleaned_total += removed
+    if cleaned_total == 0:
+        click.echo("No corruption found.")
+    else:
+        click.echo(f"Total: {cleaned_total} lines cleaned.")
+
+
+@memory.command()
+@click.pass_context
+def reindex(ctx: click.Context) -> None:
+    """Rebuild the FTS5 search index from markdown files."""
+    from agendum.store.search_index import SearchIndex
+
+    root = ctx.obj["root"]
+    idx = SearchIndex(root)
+    idx.db_path.unlink(missing_ok=True)  # force full rebuild
+    count = idx.rebuild(incremental=False)
+    idx.close()
+    click.echo(f"Indexed {count} entries.")
+
+
 @cli.command()
 @click.pass_context
 def serve(ctx: click.Context) -> None:

@@ -30,7 +30,12 @@ async def v2_server(tmp_path):
     root.mkdir()
 
     from agendum.enrichment.pipeline import ContextEnricher
-    from agendum.enrichment.sources import DependencySource, MemorySource, ProjectLearningsSource, ProjectRulesSource
+    from agendum.enrichment.sources import (
+        DependencySource,
+        LearningsSource,
+        MemorySource,
+        ProjectRulesSource,
+    )
     from agendum.store.board_store import BoardStore
     from agendum.store.learnings_store import LearningsStore
     from agendum.store.memory_store import MemoryStore
@@ -43,18 +48,28 @@ async def v2_server(tmp_path):
             self.project = ProjectStore(root)
             self.memory = MemoryStore(root)
             self.learnings = LearningsStore(root)
+            self._search_index = None
 
         @property
         def root(self):
             return self._root
 
+        @property
+        def search_index(self):
+            if self._search_index is None:
+                from agendum.store.search_index import SearchIndex
+
+                self._search_index = SearchIndex(self._root)
+                self._search_index.ensure_fresh()
+            return self._search_index
+
     stores = Stores(root)
 
     enricher = ContextEnricher()
     enricher.register(ProjectRulesSource(root))
-    enricher.register(MemorySource(stores.memory))
+    enricher.register(MemorySource(stores.search_index))
     enricher.register(DependencySource(stores.board))
-    enricher.register(ProjectLearningsSource(stores.learnings))
+    enricher.register(LearningsSource(stores.search_index))
 
     mcp = FastMCP("agendum-test-v2")
     from agendum.tools import register

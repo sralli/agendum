@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from agendum.models import BoardItem, TaskStatus, WorkPackage
-from agendum.store.memory_store import MemoryStore
+from agendum.store.search_index import SearchIndex
 
 
 class ProjectRulesSource:
@@ -48,35 +48,36 @@ class ProjectRulesSource:
 
 
 class MemorySource:
-    """Searches memory store for relevant decisions and patterns."""
+    """Searches memory via FTS5 index for relevant decisions and patterns."""
 
     name = "memory"
 
-    def __init__(self, memory_store: MemoryStore):
-        self._store = memory_store
+    def __init__(self, search_index: SearchIndex):
+        self._index = search_index
 
     def enrich(self, package: WorkPackage, item: BoardItem, project: str) -> WorkPackage:
-        query = package.scope or item.title
+        query_parts = [package.scope or item.title]
+        query_parts += item.key_files[:3]
+        query_parts += item.tags
+        query = " ".join(q for q in query_parts if q).strip()
         if not query:
             return package
 
-        results = self._store.search(query)
+        results = self._index.search(query, source_type="memory", limit=10)
         if not results:
             return package
 
         lines = []
         pointers = list(package.pointers)
-        for scope, matches in results.items():
-            for match in matches[:5]:  # cap per scope
-                lines.append(f"- [{scope}] {match}")
-            pointers.append(f'pm_memory_read(scope="{scope}")')
+        seen_scopes: set[str] = set()
+        for r in results:
+            lines.append(f"- [{r.project or r.source_id}] {r.content}")
+            self._index.touch(r.id)
+            if r.project not in seen_scopes:
+                seen_scopes.add(r.project)
+                pointers.append(f'pm_memory_read(scope="{r.project}")')
 
-        return package.model_copy(
-            update={
-                "memory_context": "\n".join(lines),
-                "pointers": pointers,
-            }
-        )
+        return package.model_copy(update={"memory_context": "\n".join(lines), "pointers": pointers})
 
 
 class DependencySource:
@@ -119,63 +120,53 @@ class DependencySource:
         )
 
 
-class ProjectLearningsSource:
-    """Enriches work packages with project-specific learnings."""
+class LearningsSource:
+    """Enriches work packages with both global and project learnings via FTS5 index."""
 
-    name = "project_learnings"
+    name = "project_learnings"  # keep same name so enricher.unregister("project_learnings") still works
 
-    def __init__(self, learnings_store: object):
-        self._store = learnings_store
+    def __init__(self, search_index: SearchIndex):
+        self._index = search_index
 
     def enrich(self, package: WorkPackage, item: BoardItem, project: str) -> WorkPackage:
-        results: list[dict] = []
-        seen_ids: set[str] = set()
+        query_parts = [item.title] + item.tags
+        query = " ".join(q for q in query_parts if q).strip()
+        if not query:
+            return package
 
-        def _add(items: list[dict]) -> None:
-            for r in items:
-                rid = r.get("id", "")
-                if rid not in seen_ids:
-                    seen_ids.add(rid)
-                    results.append(r)
-
-        # Search by significant words from item title (skip short words)
-        for word in item.title.split():
-            if len(word) >= 4:
-                _add(self._store.search_project_learnings(project, word))  # type: ignore[union-attr]
-
-        # Also search by tags
-        for tag in item.tags:
-            _add(self._store.list_project_learnings(project, tag=tag))  # type: ignore[union-attr]
-
+        results = self._index.search(query, source_type="learning", limit=10)
         if not results:
             return package
 
         lines = []
-        for learning in results[:5]:
-            tags_str = ", ".join(learning.get("tags", []))
-            content = learning.get("content", "")
-            if tags_str:
-                lines.append(f"- [{tags_str}] {content}")
+        seen_ids: set[str] = set()
+        for r in results[:5]:
+            if r.source_id in seen_ids:
+                continue
+            seen_ids.add(r.source_id)
+            tag_str = ", ".join(r.tags)
+            proj_label = f"[{r.project}] " if r.project else ""
+            if tag_str:
+                lines.append(f"- {proj_label}[{tag_str}] {r.content}")
             else:
-                lines.append(f"- {content}")
+                lines.append(f"- {proj_label}{r.content}")
+            self._index.touch(r.id)
 
-        existing = package.memory_context
+        if not lines:
+            return package
+
         learnings_text = "\n".join(lines)
+        existing = package.memory_context
         combined = (
-            f"{existing}\n\n**Project Learnings:**\n{learnings_text}"
-            if existing
-            else f"**Project Learnings:**\n{learnings_text}"
+            f"{existing}\n\n**Learnings:**\n{learnings_text}" if existing else f"**Learnings:**\n{learnings_text}"
         )
-
         pointers = list(package.pointers)
         pointers.append(f'pm_learn(project="{project}") for project-specific learnings')
+        return package.model_copy(update={"memory_context": combined, "pointers": pointers})
 
-        return package.model_copy(
-            update={
-                "memory_context": combined,
-                "pointers": pointers,
-            }
-        )
+
+# Backward compat alias — conftest.py and any external code that imports by the old name
+ProjectLearningsSource = LearningsSource
 
 
 def _find_git_root(start: Path, max_depth: int = 10) -> Path | None:
