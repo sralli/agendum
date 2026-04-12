@@ -169,13 +169,14 @@ class SearchIndex:
         learning_id = meta.get("id", path.stem)
         tags = meta.get("tags", [])
         created_at = str(meta.get("created", ""))
+        superseded = int(bool(meta.get("superseded", False)))
         entry_id = f"learning:{project}:{learning_id}" if project else f"learning:{learning_id}"
         conn = self._connect()
         conn.execute(
             """INSERT OR REPLACE INTO entries
-               (id, source_type, source_id, project, content, tags, created_at, file_mtime)
-               VALUES (?, 'learning', ?, ?, ?, ?, ?, ?)""",
-            (entry_id, learning_id, project, post.content, " ".join(tags), created_at, mtime),
+               (id, source_type, source_id, project, content, tags, created_at, superseded, file_mtime)
+               VALUES (?, 'learning', ?, ?, ?, ?, ?, ?, ?)""",
+            (entry_id, learning_id, project, post.content, " ".join(tags), created_at, superseded, mtime),
         )
 
     def upsert_memory(self, scope: str, content: str, file_mtime: float) -> None:
@@ -190,6 +191,57 @@ class SearchIndex:
         self._index_learning_file(path, project, file_mtime)
         self._connect().commit()
 
+    def _temporal_rerank(self, results: list[SearchResult]) -> list[SearchResult]:
+        """Re-rank results by combining BM25 score with recency and access frequency."""
+        from math import exp, log
+
+        HALF_LIVES = {
+            "memory:decisions": 120,
+            "memory:patterns": 70,
+            "learning": 70,
+        }
+
+        now = datetime.now(UTC)
+
+        for r in results:
+            # BM25 returns negative values — flip to positive so higher = better
+            r.score = -r.score
+
+            # Determine age in days
+            days: float | None = None
+            for ts_str in (r.last_accessed, r.created_at):
+                if ts_str:
+                    try:
+                        ts = datetime.fromisoformat(ts_str)
+                        if ts.tzinfo is None:
+                            ts = ts.replace(tzinfo=UTC)
+                        days = (now - ts).total_seconds() / 86400
+                        break
+                    except ValueError:
+                        continue
+            if days is None:
+                days = 365.0
+
+            # Select half-life based on source type + project (scope)
+            key = f"{r.source_type}:{r.project}" if r.source_type == "memory" else r.source_type
+            half_life = HALF_LIVES.get(key, 70)
+
+            # Extend half-life for error/bug content
+            if "error" in r.tags or "bug" in r.tags:
+                half_life *= 2
+
+            recency = exp(-0.693 * days / half_life)
+            frequency = 1 + 0.3 * log(1 + r.access_count)
+            r.score *= recency * frequency
+
+        return sorted(results, key=lambda r: r.score, reverse=True)
+
+    def _mark_superseded(self, entry_id: str) -> None:
+        """Mark an entry as superseded in the DB."""
+        conn = self._connect()
+        conn.execute("UPDATE entries SET superseded = 1 WHERE id = ?", (entry_id,))
+        conn.commit()
+
     def search(
         self,
         query: str,
@@ -202,6 +254,7 @@ class SearchIndex:
         conn = self._connect()
         clauses = ["entries_fts MATCH ?"]
         params: list = [query]
+        clauses.append("entries.superseded = 0")
         if source_type:
             clauses.append("entries.source_type = ?")
             params.append(source_type)
@@ -233,7 +286,7 @@ class SearchIndex:
                 last_accessed=row["last_accessed"],
                 access_count=row["access_count"],
             ))
-        return results
+        return self._temporal_rerank(results)
 
     def touch(self, entry_id: str) -> None:
         """Update last_accessed timestamp and increment access_count."""

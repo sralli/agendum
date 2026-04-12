@@ -409,3 +409,87 @@ async def test_pm_next_hints_verification(v2_server):
     stores.board.create_item("proj", "Task A")
     result = await call(mcp, "pm_next", project="proj")
     assert "verified=True" in result
+
+
+# ── Phase 2: pm_consolidate, pm_supersede, pm_status memory health ─────
+
+
+async def test_pm_consolidate_clean_memory(v2_server):
+    """pm_consolidate on clean memory returns no-changes message."""
+    mcp, stores = v2_server
+    stores.project.init_board("test")
+    result = await call(mcp, "pm_consolidate")
+    assert "clean" in result.lower() or "no changes" in result.lower()
+
+
+async def test_pm_consolidate_strips_xml_corruption(v2_server):
+    """pm_consolidate removes XML/tool-call lines from memory scopes."""
+    mcp, stores = v2_server
+    stores.project.init_board("test")
+
+    # Seed decisions with XML corruption
+    stores.memory.write(
+        "decisions",
+        "- Use PostgreSQL\n<invoke>some_tool</invoke>\n- REST over GraphQL"
+    )
+
+    result = await call(mcp, "pm_consolidate")
+    assert "corrupted" in result.lower() or "stripped" in result.lower()
+
+    # Verify corruption is gone
+    cleaned = stores.memory.read("decisions")
+    assert "<invoke>" not in cleaned
+    assert "PostgreSQL" in cleaned
+    assert "REST over GraphQL" in cleaned
+
+
+async def test_pm_supersede_excludes_from_search(v2_server):
+    """After pm_supersede, pm_search should not return the superseded entry."""
+    mcp, stores = v2_server
+    stores.project.init_board("test")
+
+    # Add a learning via pm_learn
+    await call(
+        mcp, "pm_learn",
+        content="Deprecated Celery approach for background tasks.",
+        tags="celery,deprecated"
+    )
+    # The learning is learning-001 — confirm it appears in search
+    results_before = await call(mcp, "pm_search", query="celery deprecated")
+    assert "celery" in results_before.lower() or "deprecated" in results_before.lower() or "Deprecated" in results_before
+
+    # Supersede it
+    result = await call(mcp, "pm_supersede", entry_id="learning-001", reason="replaced by rq")
+    assert "superseded" in result.lower()
+
+    # Confirm it no longer appears in search
+    results_after = await call(mcp, "pm_search", query="celery deprecated background tasks")
+    # Either no matches at all, or the specific entry is absent
+    assert "learning-001" not in results_after or "No matches" in results_after
+
+
+async def test_pm_status_shows_memory_health(v2_server):
+    """pm_status single-project branch includes memory health line."""
+    mcp, stores = v2_server
+    stores.project.init_board("test")
+    stores.project.create_project("proj")
+    stores.board.create_item("proj", "Task A")
+
+    result = await call(mcp, "pm_status", project="proj")
+    assert "**Memory:**" in result
+    assert "decisions" in result
+    assert "learnings" in result
+
+
+async def test_pm_status_shows_corrupt_warning(v2_server):
+    """pm_status warns when XML corruption exists in memory."""
+    mcp, stores = v2_server
+    stores.project.init_board("test")
+    stores.project.create_project("proj")
+    stores.board.create_item("proj", "Task A")
+
+    # Inject XML noise
+    stores.memory.write("decisions", "- Good decision\n<invoke>bad_tool</invoke>\n")
+
+    result = await call(mcp, "pm_status", project="proj")
+    assert "WARNING" in result or "corrupted" in result.lower()

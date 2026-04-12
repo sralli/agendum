@@ -1,4 +1,4 @@
-"""MCP tool registrations — 12 tools from pm_init through pm_search."""
+"""MCP tool registrations — 14 tools from pm_init through pm_supersede."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def _parse_csv(value: str) -> list[str]:
 
 
 def register(mcp, stores, enricher) -> None:  # noqa: C901
-    """Register all 12 v2 MCP tools on the given FastMCP instance."""
+    """Register all 14 v2 MCP tools on the given FastMCP instance."""
 
     # ── 1. pm_init ──────────────────────────────────────────────────────
     @mcp.tool(
@@ -148,6 +148,24 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
             suggested = suggest_next_task(items)
             if suggested:
                 lines.append(f"\n**Suggested Next:** {suggested.id} — {suggested.title}")
+
+            # Memory health
+            decisions_content = stores.memory.read("decisions") or ""
+            patterns_content = stores.memory.read("patterns") or ""
+            dec_count = sum(1 for l in decisions_content.splitlines() if l.strip().startswith("- "))
+            pat_count = sum(1 for l in patterns_content.splitlines() if l.strip().startswith("- "))
+            global_learnings = stores.learnings.list_learnings()
+            proj_learnings = stores.learnings.list_project_learnings(project) if project else []
+            corrupt = sum(
+                1 for l in (decisions_content + "\n" + patterns_content).splitlines()
+                if _XML_NOISE.search(l)
+            )
+            lines.append(
+                f"\n**Memory:** {dec_count} decisions · {pat_count} patterns"
+                f" · {len(global_learnings)} global learnings · {len(proj_learnings)} project learnings"
+            )
+            if corrupt > 0:
+                lines.append(f"  WARNING: {corrupt} corrupted entries — run pm_consolidate()")
 
             return "\n".join(lines) + f'\n\n> Next: pm_next("{project}") to get a scoped work package'
         except Exception as e:
@@ -535,6 +553,89 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
                 proj_str = f" ({r.project})" if r.project else ""
                 lines.append(f"- **{r.source_id}**{proj_str}{tag_str}: {r.content[:200]}")
             return "\n".join(lines)
+        except Exception as e:
+            return f"Error: {e}"
+
+    # ── 13. pm_consolidate ──────────────────────────────────────────────
+    @mcp.tool(
+        description="Clean up memory corruption and near-duplicate learnings. Strips XML/tool-call fragments from memory scopes, finds near-duplicate learnings (same 50-char prefix) and marks extras as superseded, then rebuilds the search index. Call when pm_status reports corrupted entries or after large import operations."
+    )
+    def pm_consolidate(project: str = "") -> str:
+        try:
+            changes: list[str] = []
+
+            # Strip XML corruption from memory scopes
+            for scope in ("decisions", "patterns"):
+                content = stores.memory.read(scope)
+                if not content:
+                    continue
+                all_lines = content.splitlines()
+                clean_lines = [l for l in all_lines if not _XML_NOISE.search(l)]
+                removed = len(all_lines) - len(clean_lines)
+                if removed > 0:
+                    clean_text = "\n".join(clean_lines)
+                    stores.memory.write(scope, clean_text)
+                    scope_path = stores.memory._scope_path(scope)
+                    stores.search_index.upsert_memory(
+                        scope, clean_text, scope_path.stat().st_mtime
+                    )
+                    changes.append(f"Stripped {removed} corrupted line(s) from '{scope}'")
+
+            # Find near-duplicate learnings
+            seen_prefixes: dict[str, str] = {}  # prefix -> first learning_id
+            duplicates_found = 0
+
+            # Global learnings
+            all_global = stores.learnings.list_learnings(include_superseded=False)
+            for learning in all_global:
+                lid = learning["id"]
+                prefix = learning["content"][:50].strip().lower()
+                if prefix in seen_prefixes:
+                    stores.learnings.supersede_learning(lid, project=None)
+                    stores.search_index._mark_superseded(f"learning:{lid}")
+                    duplicates_found += 1
+                else:
+                    seen_prefixes[prefix] = lid
+
+            # Project learnings
+            if project:
+                all_proj = stores.learnings.list_project_learnings(project, include_superseded=False)
+                for learning in all_proj:
+                    lid = learning["id"]
+                    prefix = learning["content"][:50].strip().lower()
+                    if prefix in seen_prefixes:
+                        stores.learnings.supersede_learning(lid, project=project)
+                        stores.search_index._mark_superseded(f"learning:{project}:{lid}")
+                        duplicates_found += 1
+                    else:
+                        seen_prefixes[prefix] = lid
+
+            if duplicates_found > 0:
+                changes.append(f"Superseded {duplicates_found} near-duplicate learning(s)")
+
+            # Rebuild index
+            stores.search_index.rebuild(incremental=False)
+
+            if not changes:
+                return "Memory is clean — no changes needed."
+            return "Consolidation complete:\n" + "\n".join(f"- {c}" for c in changes)
+        except Exception as e:
+            return f"Error: {e}"
+
+    # ── 14. pm_supersede ────────────────────────────────────────────────
+    @mcp.tool(
+        description="Soft-invalidate a learning by marking it superseded. The entry is excluded from all future searches. Pass entry_id (e.g. 'learning-003'), optional project slug for project-scoped learnings, and optional reason describing what superseded it."
+    )
+    def pm_supersede(entry_id: str, project: str = "", reason: str = "") -> str:
+        try:
+            stores.learnings.supersede_learning(
+                entry_id,
+                project=project or None,
+                superseded_by=reason or None,
+            )
+            db_id = f"learning:{project}:{entry_id}" if project else f"learning:{entry_id}"
+            stores.search_index._mark_superseded(db_id)
+            return f"Learning {entry_id} superseded."
         except Exception as e:
             return f"Error: {e}"
 
