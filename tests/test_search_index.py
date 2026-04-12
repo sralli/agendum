@@ -153,9 +153,7 @@ def test_topics_populate_entities_and_entry_entities(idx: SearchIndex, learnings
     assert "auth" in entity_names
 
     # entry_entities rows should exist for this entry
-    ee_count = conn.execute(
-        "SELECT COUNT(*) FROM entry_entities WHERE entry_id = ?", (entry_id,)
-    ).fetchone()[0]
+    ee_count = conn.execute("SELECT COUNT(*) FROM entry_entities WHERE entry_id = ?", (entry_id,)).fetchone()[0]
     assert ee_count >= 4, f"Expected >=4 entity links, got {ee_count}"
 
 
@@ -178,10 +176,13 @@ def test_shared_topics_create_memory_link(idx: SearchIndex, learnings_store: Lea
     entry_id2 = f"learning:{lid2}"
 
     # At least one direction should have a link
-    row = conn.execute("""
+    row = conn.execute(
+        """
         SELECT source_id, target_id, link_type, weight FROM memory_links
         WHERE (source_id = ? AND target_id = ?) OR (source_id = ? AND target_id = ?)
-    """, (entry_id1, entry_id2, entry_id2, entry_id1)).fetchone()
+    """,
+        (entry_id1, entry_id2, entry_id2, entry_id1),
+    ).fetchone()
     assert row is not None, "Expected memory_links row for entries sharing 2+ topics"
     assert row["link_type"] == "related"
     assert row["weight"] >= 2.0
@@ -264,15 +265,11 @@ def test_importance_assigned_correctly(idx: SearchIndex, learnings_store: Learni
     assert pattern_row is not None
     assert pattern_row["importance"] == 2, f"patterns importance should be 2, got {pattern_row['importance']}"
 
-    learning_row = conn.execute(
-        "SELECT importance FROM entries WHERE id = ?", (f"learning:{lid}",)
-    ).fetchone()
+    learning_row = conn.execute("SELECT importance FROM entries WHERE id = ?", (f"learning:{lid}",)).fetchone()
     assert learning_row is not None
     assert learning_row["importance"] == 2, f"plain learning importance should be 2, got {learning_row['importance']}"
 
-    error_row = conn.execute(
-        "SELECT importance FROM entries WHERE id = ?", (f"learning:{lid_error}",)
-    ).fetchone()
+    error_row = conn.execute("SELECT importance FROM entries WHERE id = ?", (f"learning:{lid_error}",)).fetchone()
     assert error_row is not None
     assert error_row["importance"] == 3, f"error-tagged learning importance should be 3, got {error_row['importance']}"
 
@@ -282,9 +279,7 @@ def test_importance_boost_affects_ranking(idx: SearchIndex, learnings_store: Lea
     # Write a decision memory with the target phrase
     memory_dir = tmp_root / "memory"
     memory_dir.mkdir(exist_ok=True)
-    (memory_dir / "decisions.md").write_text(
-        "- cryptography key rotation policy for security\n", encoding="utf-8"
-    )
+    (memory_dir / "decisions.md").write_text("- cryptography key rotation policy for security\n", encoding="utf-8")
 
     # Add a learning with the same phrase
     learnings_store.add_learning(
