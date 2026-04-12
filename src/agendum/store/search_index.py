@@ -1,0 +1,251 @@
+"""FTS5 search index — derived from markdown files, fully rebuildable."""
+from __future__ import annotations
+
+import os
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from agendum.models import SearchResult
+
+
+class SearchIndex:
+    SCHEMA_VERSION = 1
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.db_path = root / ".cache" / "search.db"
+        self._conn: sqlite3.Connection | None = None
+
+    def _connect(self) -> sqlite3.Connection:
+        """Lazy connect. Creates tables and FTS5 virtual table on first use."""
+        if self._conn is not None:
+            return self._conn
+        if sqlite3.sqlite_version_info < (3, 9, 0):
+            raise RuntimeError(
+                f"FTS5 requires SQLite >= 3.9.0, found {sqlite3.sqlite_version}"
+            )
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path))
+        conn.row_factory = sqlite3.Row
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS entries (
+                id TEXT PRIMARY KEY,
+                source_type TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                project TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL DEFAULT '',
+                tags TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT '',
+                last_accessed TEXT NOT NULL DEFAULT '',
+                access_count INTEGER NOT NULL DEFAULT 0,
+                superseded INTEGER NOT NULL DEFAULT 0,
+                file_mtime REAL NOT NULL DEFAULT 0.0
+            );
+            CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
+                content, tags,
+                content=entries,
+                content_rowid=rowid,
+                tokenize='porter unicode61'
+            );
+            CREATE TRIGGER IF NOT EXISTS entries_ai AFTER INSERT ON entries BEGIN
+                INSERT INTO entries_fts(rowid, content, tags)
+                VALUES (new.rowid, new.content, new.tags);
+            END;
+            CREATE TRIGGER IF NOT EXISTS entries_ad AFTER DELETE ON entries BEGIN
+                INSERT INTO entries_fts(entries_fts, rowid, content, tags)
+                VALUES ('delete', old.rowid, old.content, old.tags);
+            END;
+            CREATE TRIGGER IF NOT EXISTS entries_au AFTER UPDATE ON entries BEGIN
+                INSERT INTO entries_fts(entries_fts, rowid, content, tags)
+                VALUES ('delete', old.rowid, old.content, old.tags);
+                INSERT INTO entries_fts(rowid, content, tags)
+                VALUES (new.rowid, new.content, new.tags);
+            END;
+            CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER);
+        """)
+        row = conn.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
+        if row is None:
+            conn.execute("INSERT INTO schema_meta VALUES (?)", (self.SCHEMA_VERSION,))
+            conn.commit()
+        self._conn = conn
+        return conn
+
+    def ensure_fresh(self) -> None:
+        """Called on server init. Rebuilds DB if missing or schema mismatch; otherwise incremental."""
+        if not self.db_path.exists():
+            self.rebuild(incremental=False)
+            return
+        conn = self._connect()
+        row = conn.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
+        if row is None or row[0] != self.SCHEMA_VERSION:
+            conn.close()
+            self._conn = None
+            self.db_path.unlink(missing_ok=True)
+            self.rebuild(incremental=False)
+            return
+        self.rebuild(incremental=True)
+
+    def rebuild(self, incremental: bool = True) -> int:
+        """Index all markdown sources. Returns count of entries upserted."""
+        count = 0
+        root = self.root
+
+        # Memory scopes: root/memory/{scope}.md
+        memory_dir = root / "memory"
+        if memory_dir.exists():
+            for scope_path in memory_dir.glob("*.md"):
+                scope = scope_path.stem
+                mtime = scope_path.stat().st_mtime
+                if incremental and self._file_unchanged(f"memory:{scope}", mtime):
+                    continue
+                content = scope_path.read_text(encoding="utf-8")
+                self._index_memory_scope(scope, content, mtime)
+                count += 1
+
+        # Global learnings: root/learnings/learning-*.md
+        learnings_dir = root / "learnings"
+        if learnings_dir.exists():
+            for lpath in learnings_dir.glob("learning-*.md"):
+                mtime = lpath.stat().st_mtime
+                if incremental and self._file_unchanged(f"learning:{lpath.stem}", mtime):
+                    continue
+                self._index_learning_file(lpath, project="", mtime=mtime)
+                count += 1
+
+        # Project learnings: root/projects/*/learnings/learning-*.md
+        projects_dir = root / "projects"
+        if projects_dir.exists():
+            for proj_dir in projects_dir.iterdir():
+                if not proj_dir.is_dir():
+                    continue
+                proj_name = proj_dir.name
+                proj_learnings = proj_dir / "learnings"
+                if not proj_learnings.exists():
+                    continue
+                for lpath in proj_learnings.glob("learning-*.md"):
+                    mtime = lpath.stat().st_mtime
+                    entry_id = f"learning:{proj_name}:{lpath.stem}"
+                    if incremental and self._file_unchanged(entry_id, mtime):
+                        continue
+                    self._index_learning_file(lpath, project=proj_name, mtime=mtime)
+                    count += 1
+
+        conn = self._connect()
+        conn.commit()
+        return count
+
+    def _file_unchanged(self, file_key: str, current_mtime: float) -> bool:
+        """True if ANY entry with source_id matching file_key has stored mtime == current."""
+        conn = self._connect()
+        row = conn.execute(
+            "SELECT file_mtime FROM entries WHERE source_id = ? LIMIT 1", (file_key,)
+        ).fetchone()
+        return row is not None and abs(row[0] - current_mtime) < 0.001
+
+    def _index_memory_scope(self, scope: str, content: str, mtime: float) -> None:
+        """Delete old entries for this scope then re-insert one entry per non-empty bullet."""
+        conn = self._connect()
+        conn.execute("DELETE FROM entries WHERE source_type='memory' AND project=?", (scope,))
+        for i, line in enumerate(content.splitlines()):
+            stripped = line.strip()
+            if not stripped or not stripped.startswith("- "):
+                continue
+            entry_id = f"memory:{scope}:{i}"
+            conn.execute(
+                """INSERT OR REPLACE INTO entries
+                   (id, source_type, source_id, project, content, tags, file_mtime)
+                   VALUES (?, 'memory', ?, ?, ?, '', ?)""",
+                (entry_id, f"memory:{scope}", scope, stripped[2:], mtime),
+            )
+
+    def _index_learning_file(self, path: Path, project: str, mtime: float) -> None:
+        """Upsert a single learning-*.md file (frontmatter format)."""
+        import frontmatter
+        post = frontmatter.load(str(path))
+        meta = dict(post.metadata)
+        learning_id = meta.get("id", path.stem)
+        tags = meta.get("tags", [])
+        created_at = str(meta.get("created", ""))
+        entry_id = f"learning:{project}:{learning_id}" if project else f"learning:{learning_id}"
+        conn = self._connect()
+        conn.execute(
+            """INSERT OR REPLACE INTO entries
+               (id, source_type, source_id, project, content, tags, created_at, file_mtime)
+               VALUES (?, 'learning', ?, ?, ?, ?, ?, ?)""",
+            (entry_id, learning_id, project, post.content, " ".join(tags), created_at, mtime),
+        )
+
+    def upsert_memory(self, scope: str, content: str, file_mtime: float) -> None:
+        """Re-index a single memory scope file after an append. Content is full file text."""
+        self._index_memory_scope(scope, content, file_mtime)
+        self._connect().commit()
+
+    def upsert_learning(
+        self, path: Path, project: str, file_mtime: float
+    ) -> None:
+        """Upsert a single learning file by path after add_learning writes it."""
+        self._index_learning_file(path, project, file_mtime)
+        self._connect().commit()
+
+    def search(
+        self,
+        query: str,
+        limit: int = 10,
+        source_type: str | None = None,
+        project: str | None = None,
+    ) -> list[SearchResult]:
+        """BM25-ranked FTS5 search. Returns SearchResult list ordered best-first."""
+        from agendum.models import SearchResult
+        conn = self._connect()
+        clauses = ["entries_fts MATCH ?"]
+        params: list = [query]
+        if source_type:
+            clauses.append("entries.source_type = ?")
+            params.append(source_type)
+        if project is not None:
+            clauses.append("entries.project = ?")
+            params.append(project)
+        where = " AND ".join(clauses)
+        sql = f"""
+            SELECT entries.*, bm25(entries_fts) AS rank
+            FROM entries
+            JOIN entries_fts ON entries.rowid = entries_fts.rowid
+            WHERE {where}
+            ORDER BY rank
+            LIMIT ?
+        """
+        params.append(limit)
+        rows = conn.execute(sql, params).fetchall()
+        results = []
+        for row in rows:
+            results.append(SearchResult(
+                id=row["id"],
+                source_type=row["source_type"],
+                source_id=row["source_id"],
+                project=row["project"],
+                content=row["content"],
+                tags=[t for t in row["tags"].split() if t],
+                score=float(row["rank"]),
+                created_at=row["created_at"],
+                last_accessed=row["last_accessed"],
+                access_count=row["access_count"],
+            ))
+        return results
+
+    def touch(self, entry_id: str) -> None:
+        """Update last_accessed timestamp and increment access_count."""
+        conn = self._connect()
+        now = datetime.now(UTC).isoformat()
+        conn.execute(
+            "UPDATE entries SET last_accessed=?, access_count=access_count+1 WHERE id=?",
+            (now, entry_id),
+        )
+        conn.commit()
+
+    def close(self) -> None:
+        if self._conn:
+            self._conn.close()
+            self._conn = None

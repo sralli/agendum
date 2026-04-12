@@ -1,4 +1,4 @@
-"""MCP tool registrations — 11 tools from pm_init through pm_learn."""
+"""MCP tool registrations — 12 tools from pm_init through pm_search."""
 
 from __future__ import annotations
 
@@ -13,6 +13,16 @@ from agendum.task_graph import (
     topological_levels,
 )
 
+_XML_NOISE = re.compile(
+    r'</?(?:invoke|parameter|decisions|patterns|antml:\w+)[^>]*>',
+    re.IGNORECASE,
+)
+
+
+def _sanitize(text: str) -> str:
+    """Strip XML/tool-call fragments that leak into memory fields."""
+    return _XML_NOISE.sub('', text).strip()
+
 
 def _parse_csv(value: str) -> list[str]:
     """Parse comma-separated string into list, stripping whitespace."""
@@ -22,7 +32,7 @@ def _parse_csv(value: str) -> list[str]:
 
 
 def register(mcp, stores, enricher) -> None:  # noqa: C901
-    """Register all 11 v2 MCP tools on the given FastMCP instance."""
+    """Register all 12 v2 MCP tools on the given FastMCP instance."""
 
     # ── 1. pm_init ──────────────────────────────────────────────────────
     @mcp.tool(
@@ -354,22 +364,43 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
                     existing = list(item.decisions)
                     existing.extend(decision_list)
                     stores.board.update_item(project, item_id, decisions=existing)
-                # Append to memory
+                # Append to memory (sanitized)
                 for d in decision_list:
-                    stores.memory.append("decisions", d, author="agent")
+                    stores.memory.append("decisions", _sanitize(d), author="agent")
 
-            # Handle patterns
+            # Handle patterns (sanitized)
             pattern_list = _parse_csv(patterns)
             for p in pattern_list:
-                stores.memory.append("patterns", p, author="agent")
+                stores.memory.append("patterns", _sanitize(p), author="agent")
 
-            # Handle learnings (project-scoped)
+            # Keep search index fresh for decisions/patterns
+            if decision_list or pattern_list:
+                for scope in ("decisions", "patterns"):
+                    scope_path = stores.memory._scope_path(scope)
+                    if scope_path.exists():
+                        stores.search_index.upsert_memory(
+                            scope, scope_path.read_text(encoding="utf-8"), scope_path.stat().st_mtime
+                        )
+
+            # Handle learnings (project-scoped, sanitized)
             learning_list = _parse_csv(learnings)
             if learning_list:
                 item = stores.board.get_item(project, item_id)
                 item_tags = list(item.tags) if item else []
                 for entry in learning_list:
-                    stores.learnings.add_learning(entry, item_tags, project=project)
+                    learning_id = stores.learnings.add_learning(
+                        _sanitize(entry), item_tags, project=project
+                    )
+                    # Keep search index fresh
+                    target_dir = (
+                        stores.learnings._project_learnings_dir(project)
+                        if project else stores.learnings.learnings_dir
+                    )
+                    learning_path = target_dir / f"{learning_id}.md"
+                    if learning_path.exists():
+                        stores.search_index.upsert_learning(
+                            learning_path, project or "", learning_path.stat().st_mtime
+                        )
 
             # Resolve completions — unblock dependents
             all_items = stores.board.list_items(project)
@@ -466,11 +497,44 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
             learning_id = stores.learnings.add_learning(
                 content, tag_list, source_project or None, project=project or None
             )
+            # Keep search index fresh
+            target_dir = (
+                stores.learnings._project_learnings_dir(project)
+                if project else stores.learnings.learnings_dir
+            )
+            learning_path = target_dir / f"{learning_id}.md"
+            if learning_path.exists():
+                stores.search_index.upsert_learning(
+                    learning_path, project or "", learning_path.stat().st_mtime
+                )
             scope_label = f"project '{project}'" if project else "global"
             return (
                 f"Learning {learning_id} added ({scope_label})."
                 + '\n\n> Next: Continue working or pm_next("project") for the next task'
             )
+        except Exception as e:
+            return f"Error: {e}"
+
+    # ── 12. pm_search ───────────────────────────────────────────────────
+    @mcp.tool(
+        description="Search all agendum knowledge — memory, learnings, completed board items. Uses ranked full-text search with porter stemming (auth matches authentication, etc). Filter by source_type ('memory', 'learning', 'board_item') or project slug."
+    )
+    def pm_search(query: str, project: str = "", source_type: str = "", limit: int = 10) -> str:
+        try:
+            results = stores.search_index.search(
+                query,
+                limit=limit,
+                source_type=source_type or None,
+                project=project or None,
+            )
+            if not results:
+                return "No matches found."
+            lines = [f"**Search results for '{query}':**\n"]
+            for r in results:
+                tag_str = f" [{', '.join(r.tags)}]" if r.tags else ""
+                proj_str = f" ({r.project})" if r.project else ""
+                lines.append(f"- **{r.source_id}**{proj_str}{tag_str}: {r.content[:200]}")
+            return "\n".join(lines)
         except Exception as e:
             return f"Error: {e}"
 
