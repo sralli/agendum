@@ -202,7 +202,8 @@ class SearchIndex:
             """INSERT OR REPLACE INTO entries
                (id, source_type, source_id, project, content, tags, created_at, superseded, file_mtime)
                VALUES (?, 'learning', ?, ?, ?, ?, ?, ?, ?)""",
-            (entry_id, learning_id, project, post.content, " ".join(tags), created_at, superseded, mtime),
+            # source_id = entry_id (same as id) so _file_unchanged(entry_id, mtime) matches correctly
+            (entry_id, entry_id, project, post.content, " ".join(tags), created_at, superseded, mtime),
         )
         self._try_upsert_vec(entry_id, post.content, conn)
 
@@ -231,8 +232,10 @@ class SearchIndex:
         now = datetime.now(UTC)
 
         for r in results:
-            # BM25 returns negative values — flip to positive so higher = better
-            r.score = -r.score
+            # BM25 returns negative values — flip to positive so higher = better.
+            # RRF-fused results already have positive scores; skip negation for those.
+            if r.score < 0:
+                r.score = -r.score
 
             # Determine age in days
             days: float | None = None
@@ -404,7 +407,10 @@ class SearchIndex:
             scores[r.id] = scores.get(r.id, 0) + 1 / (k + rank + 1)
             by_id.setdefault(r.id, r)
 
-        return sorted(by_id.values(), key=lambda r: scores[r.id], reverse=True)
+        ordered = sorted(by_id.values(), key=lambda r: scores[r.id], reverse=True)
+        for r in ordered:
+            r.score = scores[r.id]  # write RRF score back so _temporal_rerank uses it
+        return ordered
 
     def search(
         self,

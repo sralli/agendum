@@ -42,14 +42,14 @@ def test_superseded_entry_excluded_from_search(idx: SearchIndex, tmp_root: Path,
 
     # Confirm it shows up before superseding
     results_before = idx.search("caching memcached")
-    assert any(r.source_id == lid for r in results_before), "Entry should appear before superseding"
+    assert any(r.source_id == f"learning:{lid}" for r in results_before), "Entry should appear before superseding"
 
     # Supersede it
     learnings_store.supersede_learning(lid)
     idx.rebuild(incremental=False)
 
     results_after = idx.search("caching memcached")
-    assert not any(r.source_id == lid for r in results_after), "Superseded entry should be absent"
+    assert not any(r.source_id == f"learning:{lid}" for r in results_after), "Superseded entry should be absent"
 
 
 def test_mark_superseded_sets_db_flag(idx: SearchIndex, tmp_root: Path, learnings_store: LearningsStore):
@@ -106,7 +106,7 @@ def test_recently_accessed_ranks_higher(idx: SearchIndex, tmp_root: Path, learni
     assert len(results) >= 2
     # Fresh (touched) entry should appear before stale one
     ids = [r.source_id for r in results]
-    assert ids.index(lid_fresh) < ids.index(lid_stale), (
+    assert ids.index(f"learning:{lid_fresh}") < ids.index(f"learning:{lid_stale}"), (
         f"Fresh entry {lid_fresh} should rank before stale {lid_stale}, got order: {ids}"
     )
 
@@ -121,7 +121,7 @@ def test_rebuild_preserves_superseded_from_frontmatter(idx: SearchIndex, tmp_roo
 
     # Entry should be absent from search
     results = idx.search("superseded rebuild")
-    assert not any(r.source_id == lid for r in results)
+    assert not any(r.source_id == f"learning:{lid}" for r in results)
 
     # Confirm DB flag is set
     conn = idx._connect()
