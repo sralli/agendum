@@ -157,6 +157,60 @@ def next(ctx: click.Context, project: str) -> None:
 
 @cli.command()
 @click.pass_context
+def snapshot(ctx: click.Context) -> None:
+    """Compact board summary with stall detection — designed for hook injection."""
+    import datetime
+
+    root = ctx.obj["root"]
+    project_store = ProjectStore(root)
+    board_store = BoardStore(root)
+
+    projects = project_store.list_projects()
+    if not projects:
+        click.echo("No projects.")
+        return
+
+    now = datetime.datetime.now(datetime.UTC)
+    stale_threshold = datetime.timedelta(days=3)
+
+    for proj in projects:
+        items = board_store.list_items(proj)
+        if not items:
+            click.echo(f"{proj}: empty")
+            continue
+
+        by_status: dict[str, int] = {}
+        for item in items:
+            by_status[item.status.value] = by_status.get(item.status.value, 0) + 1
+
+        parts = []
+        for s in ("pending", "in_progress", "blocked", "done"):
+            if s in by_status:
+                label = s.replace("_", " ")
+                parts.append(f"{by_status[s]} {label}")
+
+        # Stall detection: find newest updated timestamp on non-done items
+        stall_note = ""
+        active_items = [i for i in items if i.status.value != "done"]
+        if active_items:
+            newest = max(
+                (i.updated for i in active_items if i.updated is not None),
+                default=None,
+            )
+            if newest is not None:
+                # Ensure timezone-aware comparison
+                if newest.tzinfo is None:
+                    newest = newest.replace(tzinfo=datetime.UTC)
+                age = now - newest
+                if age > stale_threshold:
+                    days = age.days
+                    stall_note = f" ⚠ STALLED ({days}d)"
+
+        click.echo(f"{proj}: {' · '.join(parts)}{stall_note}")
+
+
+@cli.command()
+@click.pass_context
 def serve(ctx: click.Context) -> None:
     """Start the MCP server (stdio transport)."""
     import os
