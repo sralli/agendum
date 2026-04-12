@@ -600,9 +600,20 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
             # Rebuild index
             stores.search_index.rebuild(incremental=False)
 
-            if not changes:
+            # Scan for potential contradictions via entity graph overlap
+            contradictions = stores.search_index.find_contradiction_candidates(min_shared=3)
+
+            if not changes and not contradictions:
                 return "Memory is clean — no changes needed."
-            return "Consolidation complete:\n" + "\n".join(f"- {c}" for c in changes)
+            parts = []
+            if changes:
+                parts.append("Consolidation complete:\n" + "\n".join(f"- {c}" for c in changes))
+            if contradictions:
+                lines = ["⚠ Potential contradictions (shared entities, different timestamps):"]
+                for id_a, id_b, shared in contradictions:
+                    lines.append(f"- {id_a} ↔ {id_b} ({shared} shared entities)")
+                parts.append("\n".join(lines))
+            return "\n\n".join(parts)
         except Exception as e:
             return f"Error: {e}"
 
@@ -610,15 +621,25 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
     @mcp.tool(
         description="Soft-invalidate a learning by marking it superseded. The entry is excluded from all future searches. Pass entry_id (e.g. 'learning-003'), optional project slug for project-scoped learnings, and optional reason describing what superseded it."
     )
-    def pm_supersede(entry_id: str, project: str = "", reason: str = "") -> str:
+    def pm_supersede(entry_id: str, project: str = "", reason: str = "", replacement_id: str = "") -> str:
         try:
             stores.learnings.supersede_learning(
                 entry_id,
                 project=project or None,
-                superseded_by=reason or None,
+                superseded_by=reason or replacement_id or None,
             )
             db_id = f"learning:{project}:{entry_id}" if project else f"learning:{entry_id}"
             stores.search_index._mark_superseded(db_id)
+            if replacement_id:
+                replacement_db_id = f"learning:{project}:{replacement_id}" if project else f"learning:{replacement_id}"
+                conn = stores.search_index._connect()
+                from datetime import UTC, datetime
+                now = datetime.now(UTC).isoformat()
+                conn.execute("""
+                    INSERT OR REPLACE INTO memory_links(source_id, target_id, link_type, weight, created_at)
+                    VALUES (?, ?, 'supersedes', 1.0, ?)
+                """, (replacement_db_id, db_id, now))
+                conn.commit()
             return f"Learning {entry_id} superseded."
         except Exception as e:
             return f"Error: {e}"

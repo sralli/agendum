@@ -265,7 +265,9 @@ class SearchIndex:
     def _index_memory_scope(self, scope: str, content: str, mtime: float) -> None:
         """Delete old entries for this scope then re-insert one entry per non-empty bullet."""
         conn = self._connect()
-        conn.execute("DELETE FROM entry_entities WHERE entry_id LIKE ?", (f"memory:{scope}:%",))
+        scope_pattern = f"memory:{scope}:%"
+        conn.execute("DELETE FROM entry_entities WHERE entry_id LIKE ?", (scope_pattern,))
+        conn.execute("DELETE FROM memory_links WHERE source_id LIKE ? OR target_id LIKE ?", (scope_pattern, scope_pattern))
         conn.execute("DELETE FROM entries WHERE source_type='memory' AND project=?", (scope,))
         if self._vec_available:
             conn.execute(
@@ -302,6 +304,8 @@ class SearchIndex:
         importance = self._importance_for("learning", project, tags)
         entry_id = f"learning:{project}:{learning_id}" if project else f"learning:{learning_id}"
         conn = self._connect()
+        conn.execute("DELETE FROM entry_entities WHERE entry_id = ?", (entry_id,))
+        conn.execute("DELETE FROM memory_links WHERE source_id = ? OR target_id = ?", (entry_id, entry_id))
         conn.execute(
             """INSERT OR REPLACE INTO entries
                (id, source_type, source_id, project, content, tags, topics, created_at, event_at, superseded, importance, file_mtime)
@@ -367,7 +371,7 @@ class SearchIndex:
             recency = exp(-0.693 * days / half_life)
             frequency = 1 + 0.3 * log(1 + r.access_count)
             importance_boost = {1: 1.0, 2: 1.3, 3: 1.6}
-            r.score *= recency * frequency * importance_boost.get(getattr(r, 'importance', 1), 1.0)
+            r.score *= recency * frequency * importance_boost.get(r.importance, 1.0)
 
         return sorted(results, key=lambda r: r.score, reverse=True)
 
@@ -396,6 +400,35 @@ class SearchIndex:
         conn = self._connect()
         conn.execute("UPDATE entries SET superseded = 1 WHERE id = ?", (entry_id,))
         conn.commit()
+
+    def get_links(self, entry_id: str) -> list[tuple[str, str]]:
+        """Return [(linked_entry_id, link_type), ...] for the given entry (bidirectional)."""
+        conn = self._connect()
+        rows = conn.execute("""
+            SELECT target_id AS linked_id, link_type FROM memory_links WHERE source_id = ?
+            UNION
+            SELECT source_id AS linked_id, link_type FROM memory_links WHERE target_id = ?
+        """, (entry_id, entry_id)).fetchall()
+        return [(row["linked_id"], row["link_type"]) for row in rows]
+
+    def find_contradiction_candidates(self, min_shared: int = 3) -> list[tuple[str, str, int]]:
+        """Find entry pairs sharing min_shared+ entities with different event_at timestamps.
+        Returns [(entry_id_a, entry_id_b, shared_count), ...]."""
+        conn = self._connect()
+        rows = conn.execute("""
+            SELECT a.entry_id AS id_a, b.entry_id AS id_b, COUNT(*) AS shared
+            FROM entry_entities a
+            JOIN entry_entities b ON a.entity_id = b.entity_id AND a.entry_id < b.entry_id
+            JOIN entries ea ON ea.id = a.entry_id
+            JOIN entries eb ON eb.id = b.entry_id
+            WHERE ea.event_at != '' AND eb.event_at != '' AND ea.event_at != eb.event_at
+              AND ea.superseded = 0 AND eb.superseded = 0
+            GROUP BY a.entry_id, b.entry_id
+            HAVING shared >= ?
+            ORDER BY shared DESC
+            LIMIT 20
+        """, (min_shared,)).fetchall()
+        return [(row["id_a"], row["id_b"], row["shared"]) for row in rows]
 
     @staticmethod
     def _row_to_result(row: sqlite3.Row, score: float = 0.0) -> SearchResult:

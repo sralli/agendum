@@ -311,3 +311,88 @@ def test_importance_boost_affects_ranking(idx: SearchIndex, learnings_store: Lea
         f"Decision (importance=3) should rank above learning (importance=2), "
         f"decision at {results.index(decision_result)}, learning at {results.index(learning_result)}"
     )
+
+
+# ── Phase 6: get_links, find_contradiction_candidates, structured formatting ──
+
+
+def test_get_links_returns_linked_entries(idx: SearchIndex, learnings_store: LearningsStore):
+    """get_links returns both directions of links created by shared topics."""
+    learnings_store.add_learning("Use Redis for caching", tags=["infra"], topics=["redis", "caching", "performance"])
+    learnings_store.add_learning("Redis cluster setup guide", tags=["infra"], topics=["redis", "caching", "cluster"])
+    idx.rebuild(incremental=False)
+
+    # Find the IDs
+    conn = idx._connect()
+    rows = conn.execute("SELECT id FROM entries WHERE source_type='learning'").fetchall()
+    ids = [r["id"] for r in rows]
+    assert len(ids) == 2
+
+    links_a = idx.get_links(ids[0])
+    links_b = idx.get_links(ids[1])
+    # Both should link to each other
+    assert any(lid == ids[1] for lid, _ in links_a), f"Entry A should link to B. Links: {links_a}"
+    assert any(lid == ids[0] for lid, _ in links_b), f"Entry B should link to A. Links: {links_b}"
+    # Link type should be 'related'
+    assert all(lt == "related" for _, lt in links_a)
+
+
+def test_find_contradiction_candidates(idx: SearchIndex, learnings_store: LearningsStore):
+    """Entries sharing 3+ entities with different event_at should be flagged as contradictions."""
+    learnings_store.add_learning(
+        "Use JWT tokens for auth",
+        topics=["jwt", "authentication", "tokens", "security"],
+        event_at="2025-06-01",
+    )
+    learnings_store.add_learning(
+        "Switch to session cookies for auth",
+        topics=["session", "authentication", "tokens", "security"],
+        event_at="2025-12-01",
+    )
+    idx.rebuild(incremental=False)
+
+    candidates = idx.find_contradiction_candidates(min_shared=3)
+    assert len(candidates) >= 1, f"Expected at least 1 contradiction candidate, got {candidates}"
+    id_a, id_b, shared = candidates[0]
+    assert shared >= 3
+
+
+def test_find_contradiction_candidates_ignores_same_event_at(idx: SearchIndex, learnings_store: LearningsStore):
+    """Entries with same event_at should NOT be flagged as contradictions."""
+    learnings_store.add_learning(
+        "Use JWT for API auth",
+        topics=["jwt", "api", "authentication", "tokens"],
+        event_at="2025-06-01",
+    )
+    learnings_store.add_learning(
+        "JWT requires HTTPS for token security",
+        topics=["jwt", "https", "authentication", "tokens"],
+        event_at="2025-06-01",
+    )
+    idx.rebuild(incremental=False)
+
+    candidates = idx.find_contradiction_candidates(min_shared=3)
+    assert len(candidates) == 0, f"Same event_at should not be flagged: {candidates}"
+
+
+def test_memory_links_cleanup_on_reindex(idx: SearchIndex, learnings_store: LearningsStore, tmp_root: Path):
+    """Re-indexing a memory scope should clean up stale memory_links."""
+    memory_dir = tmp_root / "memory"
+    memory_dir.mkdir(exist_ok=True)
+    (memory_dir / "decisions.md").write_text("- Use PostgreSQL for persistence\n- Use Redis for caching\n")
+    idx.rebuild(incremental=False)
+
+    # Now rewrite the file with different content
+    (memory_dir / "decisions.md").write_text("- Use MySQL instead of PostgreSQL\n")
+    idx.rebuild(incremental=False)
+
+    conn = idx._connect()
+    # Old memory:decisions:1 entry should not exist
+    row = conn.execute("SELECT COUNT(*) as c FROM entries WHERE id = 'memory:decisions:1'").fetchone()
+    assert row["c"] == 0
+    # No orphaned entry_entities for old entries
+    orphans = conn.execute("""
+        SELECT COUNT(*) as c FROM entry_entities
+        WHERE entry_id NOT IN (SELECT id FROM entries)
+    """).fetchone()
+    assert orphans["c"] == 0

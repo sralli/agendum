@@ -71,7 +71,14 @@ class MemorySource:
         pointers = list(package.pointers)
         seen_scopes: set[str] = set()
         for r in results:
-            lines.append(f"- [{r.project or r.source_id}] {r.content}")
+            date = (r.event_at or r.created_at or "")[:10]
+            header = f"[{r.source_type} | {r.project or r.source_id} | {date}]" if date else f"[{r.source_type} | {r.project or r.source_id}]"
+            lines.append(f"- {header} {r.content}")
+            if r.topics:
+                lines.append(f"  Topics: {', '.join(r.topics)}")
+            links = self._index.get_links(r.id)
+            if links:
+                lines.append(f"  Linked: {', '.join(f'{lid} ({lt})' for lid, lt in links)}")
             self._index.touch(r.id)
             if r.project not in seen_scopes:
                 seen_scopes.add(r.project)
@@ -145,11 +152,16 @@ class LearningsSource:
                 continue
             seen_ids.add(r.source_id)
             tag_str = ", ".join(r.tags)
-            proj_label = f"[{r.project}] " if r.project else ""
-            if tag_str:
-                lines.append(f"- {proj_label}[{tag_str}] {r.content}")
-            else:
-                lines.append(f"- {proj_label}{r.content}")
+            date = (r.event_at or r.created_at or "")[:10]
+            proj_label = f"{r.project} | " if r.project else ""
+            date_label = f" | {date}" if date else ""
+            header = f"[learning | {proj_label}{tag_str}{date_label}]" if tag_str else f"[learning | {proj_label}{date}]"
+            lines.append(f"- {header} {r.content}")
+            if r.topics:
+                lines.append(f"  Topics: {', '.join(r.topics)}")
+            links = self._index.get_links(r.id)
+            if links:
+                lines.append(f"  Linked: {', '.join(f'{lid} ({lt})' for lid, lt in links)}")
             self._index.touch(r.id)
 
         if not lines:
