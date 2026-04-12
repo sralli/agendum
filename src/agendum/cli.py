@@ -170,7 +170,7 @@ def snapshot(ctx: click.Context) -> None:
         click.echo("No projects.")
         return
 
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     stale_threshold = datetime.timedelta(days=3)
 
     for proj in projects:
@@ -200,7 +200,7 @@ def snapshot(ctx: click.Context) -> None:
             if newest is not None:
                 # Ensure timezone-aware comparison
                 if newest.tzinfo is None:
-                    newest = newest.replace(tzinfo=datetime.timezone.utc)
+                    newest = newest.replace(tzinfo=datetime.UTC)
                 age = now - newest
                 if age > stale_threshold:
                     days = age.days
