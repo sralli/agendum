@@ -195,7 +195,9 @@ class SearchIndex:
             return 3 if ("error" in tags or "bug" in tags) else 2
         return 1
 
-    def _store_and_link_topics(self, entry_id: str, topics: list[str], tags: list[str], conn: sqlite3.Connection) -> None:
+    def _store_and_link_topics(
+        self, entry_id: str, topics: list[str], tags: list[str], conn: sqlite3.Connection
+    ) -> None:
         """Store LLM-provided topics + tags as entities; create links to entries sharing 2+ entities."""
         try:
             all_terms: set[str] = set()
@@ -267,7 +269,10 @@ class SearchIndex:
         conn = self._connect()
         scope_pattern = f"memory:{scope}:%"
         conn.execute("DELETE FROM entry_entities WHERE entry_id LIKE ?", (scope_pattern,))
-        conn.execute("DELETE FROM memory_links WHERE source_id LIKE ? OR target_id LIKE ?", (scope_pattern, scope_pattern))
+        conn.execute(
+            "DELETE FROM memory_links WHERE source_id LIKE ? OR target_id LIKE ?",
+            (scope_pattern, scope_pattern),
+        )
         conn.execute("DELETE FROM entries WHERE source_type='memory' AND project=?", (scope,))
         if self._vec_available:
             conn.execute(
@@ -282,7 +287,8 @@ class SearchIndex:
             importance = self._importance_for("memory", scope, [scope])
             conn.execute(
                 """INSERT OR REPLACE INTO entries
-                   (id, source_type, source_id, project, content, tags, topics, created_at, event_at, superseded, importance, file_mtime)
+                   (id, source_type, source_id, project, content, tags, topics,
+                    created_at, event_at, superseded, importance, file_mtime)
                    VALUES (?, 'memory', ?, ?, ?, '', '', '', '', 0, ?, ?)""",
                 (entry_id, f"memory:{scope}", scope, stripped[2:], importance, mtime),
             )
@@ -308,7 +314,8 @@ class SearchIndex:
         conn.execute("DELETE FROM memory_links WHERE source_id = ? OR target_id = ?", (entry_id, entry_id))
         conn.execute(
             """INSERT OR REPLACE INTO entries
-               (id, source_type, source_id, project, content, tags, topics, created_at, event_at, superseded, importance, file_mtime)
+               (id, source_type, source_id, project, content, tags, topics,
+                created_at, event_at, superseded, importance, file_mtime)
                VALUES (?, 'learning', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             # source_id = entry_id (same as id) so _file_unchanged(entry_id, mtime) matches correctly
             (entry_id, entry_id, project, post.content, " ".join(tags),
