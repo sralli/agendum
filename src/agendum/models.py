@@ -137,3 +137,6 @@ class SearchResult(BaseModel):
     created_at: str = ""
     last_accessed: str = ""
     access_count: int = 0
+    event_at: str = ""
+    topics: list[str] = Field(default_factory=list)
+    importance: int = 1

@@ -37,6 +37,8 @@ class LearningsStore:
         tags: list[str] | None = None,
         source_project: str | None = None,
         project: str | None = None,
+        topics: list[str] | None = None,
+        event_at: str = "",
     ) -> str:
         """Add a new learning. If project is given, store project-scoped. Otherwise global."""
         if project:
@@ -55,6 +57,11 @@ class LearningsStore:
         }
         if source_project:
             meta["source_project"] = source_project
+        topics_list = topics or []
+        if topics_list:
+            meta["topics"] = topics_list
+        if event_at:
+            meta["event_at"] = event_at
 
         post = frontmatter.Post(content, **meta)
         text = frontmatter.dumps(post)
