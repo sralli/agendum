@@ -3,12 +3,12 @@
   "name": "io.github.sralli/agendum",
   "title": "Agendum",
   "description": "Universal project management for AI coding agents — spec-driven planning, task tracking with dependencies, memory, and cross-session continuity",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "agendum",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "transport": {
         "type": "stdio"
       }

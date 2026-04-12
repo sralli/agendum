@@ -1,0 +1,25 @@
+name: Publish to MCP Registry
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  id-token: write
+
+jobs:
+  publish-mcp:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install mcp-publisher
+        run: npm install -g @anthropic-ai/mcp-publisher
+
+      - name: Publish to MCP Registry
+        run: mcp-publisher publish --server-json server.json
