@@ -2,11 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    pass  # keep TYPE_CHECKING block for future use
-
 
 class EmbeddingModel:
     """Lazy singleton FastEmbed wrapper. Never loaded on import or server start."""

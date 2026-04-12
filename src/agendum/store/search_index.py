@@ -288,6 +288,34 @@ class SearchIndex:
         conn.execute("UPDATE entries SET superseded = 1 WHERE id = ?", (entry_id,))
         conn.commit()
 
+    @staticmethod
+    def _row_to_result(row: sqlite3.Row, score: float = 0.0) -> SearchResult:
+        from agendum.models import SearchResult
+
+        return SearchResult(
+            id=row["id"],
+            source_type=row["source_type"],
+            source_id=row["source_id"],
+            project=row["project"],
+            content=row["content"],
+            tags=[t for t in row["tags"].split() if t],
+            score=score,
+            created_at=row["created_at"],
+            last_accessed=row["last_accessed"],
+            access_count=row["access_count"],
+        )
+
+    def _filter_clauses(self, source_type: str | None, project: str | None) -> tuple[list[str], list]:
+        clauses = ["entries.superseded = 0"]
+        params: list = []
+        if source_type:
+            clauses.append("entries.source_type = ?")
+            params.append(source_type)
+        if project is not None:
+            clauses.append("entries.project = ?")
+            params.append(project)
+        return clauses, params
+
     def _fts_search(
         self,
         query: str,
@@ -295,19 +323,11 @@ class SearchIndex:
         source_type: str | None,
         project: str | None,
     ) -> list[SearchResult]:
-        """BM25-ranked FTS5 search. Returns SearchResult list ordered best-first."""
-        from agendum.models import SearchResult
-
+        """BM25-ranked FTS5 search."""
         conn = self._connect()
-        clauses = ["entries_fts MATCH ?"]
-        params: list = [query]
-        clauses.append("entries.superseded = 0")
-        if source_type:
-            clauses.append("entries.source_type = ?")
-            params.append(source_type)
-        if project is not None:
-            clauses.append("entries.project = ?")
-            params.append(project)
+        clauses, params = self._filter_clauses(source_type, project)
+        clauses.insert(0, "entries_fts MATCH ?")
+        params.insert(0, query)
         where = " AND ".join(clauses)
         sql = f"""
             SELECT entries.*, bm25(entries_fts) AS rank
@@ -318,24 +338,7 @@ class SearchIndex:
             LIMIT ?
         """
         params.append(limit)
-        rows = conn.execute(sql, params).fetchall()
-        results = []
-        for row in rows:
-            results.append(
-                SearchResult(
-                    id=row["id"],
-                    source_type=row["source_type"],
-                    source_id=row["source_id"],
-                    project=row["project"],
-                    content=row["content"],
-                    tags=[t for t in row["tags"].split() if t],
-                    score=float(row["rank"]),
-                    created_at=row["created_at"],
-                    last_accessed=row["last_accessed"],
-                    access_count=row["access_count"],
-                )
-            )
-        return results
+        return [self._row_to_result(row, float(row["rank"])) for row in conn.execute(sql, params)]
 
     def _vec_search(
         self,
@@ -344,27 +347,14 @@ class SearchIndex:
         source_type: str | None,
         project: str | None,
     ) -> list[SearchResult]:
-        """Vector similarity search using sqlite-vec KNN. Returns SearchResult list."""
+        """Vector similarity search using sqlite-vec KNN."""
         import sqlite_vec
 
-        from agendum.models import SearchResult
-
         conn = self._connect()
-
-        # vec0 does NOT support WHERE clauses in the MATCH expression.
-        # Strategy: over-fetch (limit * 3) from vec0, then filter via JOIN with entries.
-        fetch_limit = limit * 3
-
-        clauses = ["entries.superseded = 0"]
-        params: list = [sqlite_vec.serialize_float32(query_vec), fetch_limit]
-        if source_type:
-            clauses.append("entries.source_type = ?")
-            params.append(source_type)
-        if project is not None:
-            clauses.append("entries.project = ?")
-            params.append(project)
+        clauses, params = self._filter_clauses(source_type, project)
+        # vec0 doesn't support WHERE in MATCH — over-fetch then JOIN-filter
+        all_params: list = [sqlite_vec.serialize_float32(query_vec), limit * 3, *params]
         where = " AND ".join(clauses)
-
         sql = f"""
             SELECT entries.*, ev.distance
             FROM entries_vec ev
@@ -375,25 +365,8 @@ class SearchIndex:
             ORDER BY ev.distance
             LIMIT ?
         """
-        params.append(limit)
-        rows = conn.execute(sql, params).fetchall()
-        results = []
-        for row in rows:
-            results.append(
-                SearchResult(
-                    id=row["id"],
-                    source_type=row["source_type"],
-                    source_id=row["source_id"],
-                    project=row["project"],
-                    content=row["content"],
-                    tags=[t for t in row["tags"].split() if t],
-                    score=0.0,  # distance not used for scoring; RRF handles ranking
-                    created_at=row["created_at"],
-                    last_accessed=row["last_accessed"],
-                    access_count=row["access_count"],
-                )
-            )
-        return results
+        all_params.append(limit)
+        return [self._row_to_result(row, 0.0) for row in conn.execute(sql, all_params)]
 
     def _rrf_fuse(
         self,

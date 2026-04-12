@@ -136,10 +136,12 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
                 for _ts, item_id, msg in all_progress[:3]:
                     lines.append(f"- [{item_id}] {msg}")
 
-            # Last 3 memory entries from "decisions" scope
-            decisions = stores.memory.read("decisions")
-            if decisions:
-                dec_lines = [line.strip() for line in decisions.splitlines() if line.strip()]
+            # Memory content (read once, reused for recent decisions + health)
+            decisions_content = stores.memory.read("decisions") or ""
+            patterns_content = stores.memory.read("patterns") or ""
+
+            if decisions_content:
+                dec_lines = [line.strip() for line in decisions_content.splitlines() if line.strip()]
                 lines.append("\n**Recent Decisions:**")
                 for d in dec_lines[-3:]:
                     lines.append(d if d.startswith("-") else f"- {d}")
@@ -150,8 +152,6 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
                 lines.append(f"\n**Suggested Next:** {suggested.id} — {suggested.title}")
 
             # Memory health
-            decisions_content = stores.memory.read("decisions") or ""
-            patterns_content = stores.memory.read("patterns") or ""
             dec_count = sum(1 for line in decisions_content.splitlines() if line.strip().startswith("- "))
             pat_count = sum(1 for line in patterns_content.splitlines() if line.strip().startswith("- "))
             global_learnings = stores.learnings.list_learnings()
@@ -568,31 +568,22 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
                     stores.search_index.upsert_memory(scope, clean_text, scope_path.stat().st_mtime)
                     changes.append(f"Stripped {removed} corrupted line(s) from '{scope}'")
 
-            # Find near-duplicate learnings
-            seen_prefixes: dict[str, str] = {}  # prefix -> first learning_id
+            # Find near-duplicate learnings across global + project scopes
+            seen_prefixes: dict[str, str] = {}
             duplicates_found = 0
-
-            # Global learnings
-            all_global = stores.learnings.list_learnings(include_superseded=False)
-            for learning in all_global:
-                lid = learning["id"]
-                prefix = learning["content"][:50].strip().lower()
-                if prefix in seen_prefixes:
-                    stores.learnings.supersede_learning(lid, project=None)
-                    stores.search_index._mark_superseded(f"learning:{lid}")
-                    duplicates_found += 1
-                else:
-                    seen_prefixes[prefix] = lid
-
-            # Project learnings
+            scopes: list[tuple[list[dict], str | None]] = [
+                (stores.learnings.list_learnings(include_superseded=False), None),
+            ]
             if project:
-                all_proj = stores.learnings.list_project_learnings(project, include_superseded=False)
-                for learning in all_proj:
+                scopes.append((stores.learnings.list_project_learnings(project, include_superseded=False), project))
+            for learnings_list, scope_proj in scopes:
+                for learning in learnings_list:
                     lid = learning["id"]
                     prefix = learning["content"][:50].strip().lower()
                     if prefix in seen_prefixes:
-                        stores.learnings.supersede_learning(lid, project=project)
-                        stores.search_index._mark_superseded(f"learning:{project}:{lid}")
+                        stores.learnings.supersede_learning(lid, project=scope_proj)
+                        db_id = f"learning:{scope_proj}:{lid}" if scope_proj else f"learning:{lid}"
+                        stores.search_index._mark_superseded(db_id)
                         duplicates_found += 1
                     else:
                         seen_prefixes[prefix] = lid
