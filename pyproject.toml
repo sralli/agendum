@@ -1,6 +1,6 @@
 [project]
 name = "agendum"
-version = "0.2.0"
+version = "0.3.0"
 description = "Universal project management for AI coding agents — MCP server + CLI + git-native task board"
 readme = "README.md"
 license = "MIT"
