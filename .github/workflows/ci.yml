@@ -25,5 +25,17 @@ jobs:
       - name: Format check
         run: uv run ruff format --check .
 
+      - name: Version sync check
+        run: |
+          python -c "
+          import json, tomllib
+          sj = json.load(open('server.json'))
+          pp = tomllib.loads(open('pyproject.toml').read())
+          sv = sj['version']
+          pv = pp['project']['version']
+          assert sv == pv, f'server.json ({sv}) != pyproject.toml ({pv})'
+          print(f'Versions match: {pv}')
+          "
+
       - name: Test
         run: uv run pytest tests/ -v

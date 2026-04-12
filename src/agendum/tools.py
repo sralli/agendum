@@ -152,13 +152,13 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
             # Memory health
             decisions_content = stores.memory.read("decisions") or ""
             patterns_content = stores.memory.read("patterns") or ""
-            dec_count = sum(1 for l in decisions_content.splitlines() if l.strip().startswith("- "))
-            pat_count = sum(1 for l in patterns_content.splitlines() if l.strip().startswith("- "))
+            dec_count = sum(1 for line in decisions_content.splitlines() if line.strip().startswith("- "))
+            pat_count = sum(1 for line in patterns_content.splitlines() if line.strip().startswith("- "))
             global_learnings = stores.learnings.list_learnings()
             proj_learnings = stores.learnings.list_project_learnings(project) if project else []
             corrupt = sum(
-                1 for l in (decisions_content + "\n" + patterns_content).splitlines()
-                if _XML_NOISE.search(l)
+                1 for line in (decisions_content + "\n" + patterns_content).splitlines()
+                if _XML_NOISE.search(line)
             )
             lines.append(
                 f"\n**Memory:** {dec_count} decisions · {pat_count} patterns"
@@ -570,7 +570,7 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
                 if not content:
                     continue
                 all_lines = content.splitlines()
-                clean_lines = [l for l in all_lines if not _XML_NOISE.search(l)]
+                clean_lines = [line for line in all_lines if not _XML_NOISE.search(line)]
                 removed = len(all_lines) - len(clean_lines)
                 if removed > 0:
                     clean_text = "\n".join(clean_lines)

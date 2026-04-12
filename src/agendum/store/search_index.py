@@ -1,7 +1,6 @@
 """FTS5 search index — derived from markdown files, fully rebuildable."""
 from __future__ import annotations
 
-import os
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -223,7 +222,7 @@ class SearchIndex:
         """Re-rank results by combining BM25 score with recency and access frequency."""
         from math import exp, log
 
-        HALF_LIVES = {
+        half_lives = {
             "memory:decisions": 120,
             "memory:patterns": 70,
             "learning": 70,
@@ -254,7 +253,7 @@ class SearchIndex:
 
             # Select half-life based on source type + project (scope)
             key = f"{r.source_type}:{r.project}" if r.source_type == "memory" else r.source_type
-            half_life = HALF_LIVES.get(key, 70)
+            half_life = half_lives.get(key, 70)
 
             # Extend half-life for error/bug content
             if "error" in r.tags or "bug" in r.tags:
@@ -272,7 +271,9 @@ class SearchIndex:
             return
         try:
             import sqlite_vec
+
             from agendum.store.embedding import EmbeddingModel
+
             model = EmbeddingModel.get()
             if model is None:
                 return
@@ -345,6 +346,7 @@ class SearchIndex:
     ) -> list[SearchResult]:
         """Vector similarity search using sqlite-vec KNN. Returns SearchResult list."""
         import sqlite_vec
+
         from agendum.models import SearchResult
         conn = self._connect()
 

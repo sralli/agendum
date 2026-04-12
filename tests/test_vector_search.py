@@ -11,8 +11,8 @@ import pytest
 pytest.importorskip("fastembed")
 pytest.importorskip("sqlite_vec")
 
-from agendum.store.search_index import SearchIndex  # noqa: E402
 from agendum.store.learnings_store import LearningsStore  # noqa: E402
+from agendum.store.search_index import SearchIndex  # noqa: E402
 
 
 @pytest.fixture

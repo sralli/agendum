@@ -30,7 +30,12 @@ async def v2_server(tmp_path):
     root.mkdir()
 
     from agendum.enrichment.pipeline import ContextEnricher
-    from agendum.enrichment.sources import DependencySource, LearningsSource, MemorySource, ProjectLearningsSource, ProjectRulesSource
+    from agendum.enrichment.sources import (
+        DependencySource,
+        LearningsSource,
+        MemorySource,
+        ProjectRulesSource,
+    )
     from agendum.store.board_store import BoardStore
     from agendum.store.learnings_store import LearningsStore
     from agendum.store.memory_store import MemoryStore

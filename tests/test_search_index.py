@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -23,7 +22,7 @@ def learnings_store(tmp_root: Path) -> LearningsStore:
     return LearningsStore(tmp_root)
 
 
-def test_temporal_rerank_scores_are_positive_after_flip(idx: SearchIndex, tmp_root: Path, learnings_store: LearningsStore):
+def test_temporal_rerank_scores_are_positive_after_flip(idx: SearchIndex, learnings_store: LearningsStore):
     """After temporal reranking, all scores must be positive (BM25 sign flip applied)."""
     learnings_store.add_learning("Python decorators are powerful tools for reuse.", tags=["python"])
     learnings_store.add_learning("Python context managers use dunder enter exit.", tags=["python"])
@@ -35,7 +34,7 @@ def test_temporal_rerank_scores_are_positive_after_flip(idx: SearchIndex, tmp_ro
         assert r.score > 0, f"Expected positive score after rerank, got {r.score}"
 
 
-def test_superseded_entry_excluded_from_search(idx: SearchIndex, tmp_root: Path, learnings_store: LearningsStore):
+def test_superseded_entry_excluded_from_search(idx: SearchIndex, learnings_store: LearningsStore):
     """Superseded entries must not appear in search results."""
     lid = learnings_store.add_learning("Deprecated caching strategy with memcached.", tags=["cache"])
     idx.rebuild(incremental=False)
@@ -52,7 +51,7 @@ def test_superseded_entry_excluded_from_search(idx: SearchIndex, tmp_root: Path,
     assert not any(r.source_id == f"learning:{lid}" for r in results_after), "Superseded entry should be absent"
 
 
-def test_mark_superseded_sets_db_flag(idx: SearchIndex, tmp_root: Path, learnings_store: LearningsStore):
+def test_mark_superseded_sets_db_flag(idx: SearchIndex, learnings_store: LearningsStore):
     """_mark_superseded sets superseded=1 in the DB."""
     lid = learnings_store.add_learning("Old approach for database queries.", tags=["db"])
     idx.rebuild(incremental=False)
@@ -66,7 +65,7 @@ def test_mark_superseded_sets_db_flag(idx: SearchIndex, tmp_root: Path, learning
     assert row[0] == 1
 
 
-def test_brand_new_entry_no_timestamps_uses_365_fallback(idx: SearchIndex, tmp_root: Path, learnings_store: LearningsStore):
+def test_brand_new_entry_no_timestamps_uses_365_fallback(idx: SearchIndex, learnings_store: LearningsStore):
     """Entries with no last_accessed and no created_at should use 365-day fallback without error."""
     # Add a learning (has created_at from frontmatter)
     lid = learnings_store.add_learning("Brand new learning with timestamps.", tags=["new"])
@@ -85,7 +84,7 @@ def test_brand_new_entry_no_timestamps_uses_365_fallback(idx: SearchIndex, tmp_r
         assert r.score > 0
 
 
-def test_recently_accessed_ranks_higher(idx: SearchIndex, tmp_root: Path, learnings_store: LearningsStore):
+def test_recently_accessed_ranks_higher(idx: SearchIndex, learnings_store: LearningsStore):
     """A recently accessed entry should rank higher than a stale entry with identical BM25."""
     # Add two identical-content entries
     lid_fresh = learnings_store.add_learning("Unique phrase alpha bravo charlie.", tags=["test"])
@@ -111,7 +110,7 @@ def test_recently_accessed_ranks_higher(idx: SearchIndex, tmp_root: Path, learni
     )
 
 
-def test_rebuild_preserves_superseded_from_frontmatter(idx: SearchIndex, tmp_root: Path, learnings_store: LearningsStore):
+def test_rebuild_preserves_superseded_from_frontmatter(idx: SearchIndex, learnings_store: LearningsStore):
     """After a full rebuild, superseded=True in frontmatter is reflected in the DB."""
     lid = learnings_store.add_learning("Will be superseded before rebuild.", tags=["arch"])
     learnings_store.supersede_learning(lid)

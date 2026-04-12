@@ -456,7 +456,8 @@ async def test_pm_supersede_excludes_from_search(v2_server):
     )
     # The learning is learning-001 — confirm it appears in search
     results_before = await call(mcp, "pm_search", query="celery deprecated")
-    assert "celery" in results_before.lower() or "deprecated" in results_before.lower() or "Deprecated" in results_before
+    lower = results_before.lower()
+    assert "celery" in lower or "deprecated" in lower
 
     # Supersede it
     result = await call(mcp, "pm_supersede", entry_id="learning-001", reason="replaced by rq")
