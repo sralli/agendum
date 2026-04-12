@@ -3,6 +3,10 @@
   "name": "io.github.sralli/agendum",
   "title": "Agendum",
   "description": "Universal project management for AI coding agents — spec-driven planning, task tracking with dependencies, memory, and cross-session continuity",
+  "repository": {
+    "url": "https://github.com/sralli/agendum",
+    "source": "github"
+  },
   "version": "0.3.0",
   "packages": [
     {
