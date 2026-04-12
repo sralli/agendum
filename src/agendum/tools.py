@@ -341,6 +341,8 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
         verified: bool = False,
         verification_notes: str = "",
         auto_extract: bool = True,
+        topics: str = "",
+        event_at: str = "",
     ) -> str:
         try:
             # Auto-extract from git if no files_changed provided
@@ -405,7 +407,10 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
                 item = stores.board.get_item(project, item_id)
                 item_tags = list(item.tags) if item else []
                 for entry in learning_list:
-                    learning_id = stores.learnings.add_learning(_sanitize(entry), item_tags, project=project)
+                    learning_id = stores.learnings.add_learning(
+                        _sanitize(entry), item_tags, project=project,
+                        topics=_parse_csv(topics), event_at=event_at,
+                    )
                     # Keep search index fresh
                     target_dir = (
                         stores.learnings._project_learnings_dir(project) if project else stores.learnings.learnings_dir
@@ -501,13 +506,14 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
 
     # ── 11. pm_learn ────────────────────────────────────────────────────
     @mcp.tool(
-        description="Record a learning. Pass 'project' for project-scoped learning, omit for global cross-project learning. Tagged insights enrich future work packages. Use for patterns, gotchas, or conventions. Examples: 'Clerk proxy.ts must be at app/ level' tagged 'auth,clerk,nextjs'."
+        description="Record a learning. Pass 'project' for project-scoped learning, omit for global cross-project learning. Tagged insights enrich future work packages. Use for patterns, gotchas, or conventions. Examples: 'Clerk proxy.ts must be at app/ level' tagged 'auth,clerk,nextjs'. Provide comma-separated key entities, concepts, technologies, and file paths mentioned in the content as `topics` to enable graph-based retrieval linking."
     )
-    def pm_learn(content: str, tags: str = "", source_project: str = "", project: str = "") -> str:
+    def pm_learn(content: str, tags: str = "", topics: str = "", event_at: str = "", source_project: str = "", project: str = "") -> str:
         try:
             tag_list = _parse_csv(tags)
             learning_id = stores.learnings.add_learning(
-                content, tag_list, source_project or None, project=project or None
+                content, tag_list, source_project or None, project=project or None,
+                topics=_parse_csv(topics), event_at=event_at,
             )
             # Keep search index fresh
             target_dir = stores.learnings._project_learnings_dir(project) if project else stores.learnings.learnings_dir

@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 
 class SearchIndex:
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
 
     def __init__(self, root: Path):
         self.root = root
@@ -37,33 +37,55 @@ class SearchIndex:
                 project TEXT NOT NULL DEFAULT '',
                 content TEXT NOT NULL DEFAULT '',
                 tags TEXT NOT NULL DEFAULT '',
+                topics TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL DEFAULT '',
                 last_accessed TEXT NOT NULL DEFAULT '',
                 access_count INTEGER NOT NULL DEFAULT 0,
                 superseded INTEGER NOT NULL DEFAULT 0,
+                event_at TEXT NOT NULL DEFAULT '',
+                importance INTEGER NOT NULL DEFAULT 1,
                 file_mtime REAL NOT NULL DEFAULT 0.0
             );
             CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
-                content, tags,
+                content, tags, topics,
                 content=entries,
                 content_rowid=rowid,
                 tokenize='porter unicode61'
             );
             CREATE TRIGGER IF NOT EXISTS entries_ai AFTER INSERT ON entries BEGIN
-                INSERT INTO entries_fts(rowid, content, tags)
-                VALUES (new.rowid, new.content, new.tags);
+                INSERT INTO entries_fts(rowid, content, tags, topics)
+                VALUES (new.rowid, new.content, new.tags, new.topics);
             END;
             CREATE TRIGGER IF NOT EXISTS entries_ad AFTER DELETE ON entries BEGIN
-                INSERT INTO entries_fts(entries_fts, rowid, content, tags)
-                VALUES ('delete', old.rowid, old.content, old.tags);
+                INSERT INTO entries_fts(entries_fts, rowid, content, tags, topics)
+                VALUES ('delete', old.rowid, old.content, old.tags, old.topics);
             END;
             CREATE TRIGGER IF NOT EXISTS entries_au AFTER UPDATE ON entries BEGIN
-                INSERT INTO entries_fts(entries_fts, rowid, content, tags)
-                VALUES ('delete', old.rowid, old.content, old.tags);
-                INSERT INTO entries_fts(rowid, content, tags)
-                VALUES (new.rowid, new.content, new.tags);
+                INSERT INTO entries_fts(entries_fts, rowid, content, tags, topics)
+                VALUES ('delete', old.rowid, old.content, old.tags, old.topics);
+                INSERT INTO entries_fts(rowid, content, tags, topics)
+                VALUES (new.rowid, new.content, new.tags, new.topics);
             END;
             CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER);
+            CREATE TABLE IF NOT EXISTS entities (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE
+            );
+            CREATE TABLE IF NOT EXISTS entry_entities (
+                entry_id TEXT NOT NULL REFERENCES entries(id),
+                entity_id INTEGER NOT NULL REFERENCES entities(id),
+                PRIMARY KEY (entry_id, entity_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_ee_entity ON entry_entities(entity_id);
+            CREATE TABLE IF NOT EXISTS memory_links (
+                source_id TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                link_type TEXT NOT NULL DEFAULT 'related',
+                weight REAL NOT NULL DEFAULT 1.0,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (source_id, target_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_links_target ON memory_links(target_id);
         """)
         row = conn.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
         if row is None:
@@ -162,9 +184,88 @@ class SearchIndex:
         row = conn.execute("SELECT file_mtime FROM entries WHERE source_id = ? LIMIT 1", (file_key,)).fetchone()
         return row is not None and abs(row[0] - current_mtime) < 0.001
 
+    @staticmethod
+    def _importance_for(source_type: str, project: str, tags: list[str]) -> int:
+        if source_type == "memory":
+            if project == "decisions":
+                return 3
+            if project == "patterns":
+                return 2
+        elif source_type == "learning":
+            return 3 if ("error" in tags or "bug" in tags) else 2
+        return 1
+
+    def _store_and_link_topics(self, entry_id: str, topics: list[str], tags: list[str], conn: sqlite3.Connection) -> None:
+        """Store LLM-provided topics + tags as entities; create links to entries sharing 2+ entities."""
+        try:
+            all_terms: set[str] = set()
+            for t in topics + tags:
+                normalized = t.strip().lower()
+                if normalized and len(normalized) > 1:
+                    all_terms.add(normalized)
+            if not all_terms:
+                return
+
+            entity_ids: list[int] = []
+            for term in all_terms:
+                conn.execute("INSERT OR IGNORE INTO entities(name) VALUES (?)", (term,))
+                row = conn.execute("SELECT id FROM entities WHERE name = ?", (term,)).fetchone()
+                if row:
+                    entity_ids.append(row[0])
+                    conn.execute(
+                        "INSERT OR IGNORE INTO entry_entities(entry_id, entity_id) VALUES (?, ?)",
+                        (entry_id, row[0]),
+                    )
+
+            if not entity_ids:
+                return
+
+            placeholders = ",".join("?" * len(entity_ids))
+            shared = conn.execute(f"""
+                SELECT ee.entry_id, COUNT(*) as shared_count
+                FROM entry_entities ee
+                WHERE ee.entity_id IN ({placeholders})
+                  AND ee.entry_id != ?
+                GROUP BY ee.entry_id
+                HAVING shared_count >= 2
+                ORDER BY shared_count DESC
+                LIMIT 5
+            """, [*entity_ids, entry_id]).fetchall()
+
+            now = datetime.now(UTC).isoformat()
+            for row in shared:
+                conn.execute("""
+                    INSERT OR REPLACE INTO memory_links(source_id, target_id, link_type, weight, created_at)
+                    VALUES (?, ?, 'related', ?, ?)
+                """, (entry_id, row["entry_id"], float(row["shared_count"]), now))
+        except Exception:
+            pass  # entity linking is best-effort; never break writes
+
+    def _graph_search(self, seed_ids: list[str], limit: int = 5) -> list[SearchResult]:
+        """1-hop bidirectional graph expansion from seed results, weighted by link strength."""
+        if not seed_ids:
+            return []
+        conn = self._connect()
+        placeholders = ",".join("?" * len(seed_ids))
+        sql = f"""
+            SELECT entries.*, ml.weight FROM memory_links ml
+            JOIN entries ON entries.id = ml.target_id
+            WHERE ml.source_id IN ({placeholders})
+              AND entries.superseded = 0 AND entries.id NOT IN ({placeholders})
+            UNION
+            SELECT entries.*, ml.weight FROM memory_links ml
+            JOIN entries ON entries.id = ml.source_id
+            WHERE ml.target_id IN ({placeholders})
+              AND entries.superseded = 0 AND entries.id NOT IN ({placeholders})
+            ORDER BY weight DESC LIMIT ?
+        """
+        params = [*seed_ids, *seed_ids, *seed_ids, *seed_ids, limit]
+        return [self._row_to_result(row, float(row["weight"])) for row in conn.execute(sql, params)]
+
     def _index_memory_scope(self, scope: str, content: str, mtime: float) -> None:
         """Delete old entries for this scope then re-insert one entry per non-empty bullet."""
         conn = self._connect()
+        conn.execute("DELETE FROM entry_entities WHERE entry_id LIKE ?", (f"memory:{scope}:%",))
         conn.execute("DELETE FROM entries WHERE source_type='memory' AND project=?", (scope,))
         if self._vec_available:
             conn.execute(
@@ -176,12 +277,14 @@ class SearchIndex:
             if not stripped or not stripped.startswith("- "):
                 continue
             entry_id = f"memory:{scope}:{i}"
+            importance = self._importance_for("memory", scope, [scope])
             conn.execute(
                 """INSERT OR REPLACE INTO entries
-                   (id, source_type, source_id, project, content, tags, file_mtime)
-                   VALUES (?, 'memory', ?, ?, ?, '', ?)""",
-                (entry_id, f"memory:{scope}", scope, stripped[2:], mtime),
+                   (id, source_type, source_id, project, content, tags, topics, created_at, event_at, superseded, importance, file_mtime)
+                   VALUES (?, 'memory', ?, ?, ?, '', '', '', '', 0, ?, ?)""",
+                (entry_id, f"memory:{scope}", scope, stripped[2:], importance, mtime),
             )
+            self._store_and_link_topics(entry_id, [], [scope], conn)
             self._try_upsert_vec(entry_id, stripped[2:], conn)
 
     def _index_learning_file(self, path: Path, project: str, mtime: float) -> None:
@@ -192,17 +295,22 @@ class SearchIndex:
         meta = dict(post.metadata)
         learning_id = meta.get("id", path.stem)
         tags = meta.get("tags", [])
+        topics_list = meta.get("topics", [])
         created_at = str(meta.get("created", ""))
+        event_at = str(meta.get("event_at", ""))
         superseded = int(bool(meta.get("superseded", False)))
+        importance = self._importance_for("learning", project, tags)
         entry_id = f"learning:{project}:{learning_id}" if project else f"learning:{learning_id}"
         conn = self._connect()
         conn.execute(
             """INSERT OR REPLACE INTO entries
-               (id, source_type, source_id, project, content, tags, created_at, superseded, file_mtime)
-               VALUES (?, 'learning', ?, ?, ?, ?, ?, ?, ?)""",
+               (id, source_type, source_id, project, content, tags, topics, created_at, event_at, superseded, importance, file_mtime)
+               VALUES (?, 'learning', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             # source_id = entry_id (same as id) so _file_unchanged(entry_id, mtime) matches correctly
-            (entry_id, entry_id, project, post.content, " ".join(tags), created_at, superseded, mtime),
+            (entry_id, entry_id, project, post.content, " ".join(tags),
+             " ".join(str(t) for t in topics_list), created_at, event_at, superseded, importance, mtime),
         )
+        self._store_and_link_topics(entry_id, [str(t) for t in topics_list], tags, conn)
         self._try_upsert_vec(entry_id, post.content, conn)
 
     def upsert_memory(self, scope: str, content: str, file_mtime: float) -> None:
@@ -258,7 +366,8 @@ class SearchIndex:
 
             recency = exp(-0.693 * days / half_life)
             frequency = 1 + 0.3 * log(1 + r.access_count)
-            r.score *= recency * frequency
+            importance_boost = {1: 1.0, 2: 1.3, 3: 1.6}
+            r.score *= recency * frequency * importance_boost.get(getattr(r, 'importance', 1), 1.0)
 
         return sorted(results, key=lambda r: r.score, reverse=True)
 
@@ -292,6 +401,7 @@ class SearchIndex:
     def _row_to_result(row: sqlite3.Row, score: float = 0.0) -> SearchResult:
         from agendum.models import SearchResult
 
+        keys = row.keys()
         return SearchResult(
             id=row["id"],
             source_type=row["source_type"],
@@ -303,6 +413,9 @@ class SearchIndex:
             created_at=row["created_at"],
             last_accessed=row["last_accessed"],
             access_count=row["access_count"],
+            event_at=row["event_at"] if "event_at" in keys else "",
+            topics=[t for t in row["topics"].split() if t] if "topics" in keys else [],
+            importance=row["importance"] if "importance" in keys else 1,
         )
 
     def _filter_clauses(self, source_type: str | None, project: str | None) -> tuple[list[str], list]:
@@ -368,6 +481,19 @@ class SearchIndex:
         all_params.append(limit)
         return [self._row_to_result(row, 0.0) for row in conn.execute(sql, all_params)]
 
+    def _rrf_fuse_multi(self, result_lists: list[list[SearchResult]], k: int = 60) -> list[SearchResult]:
+        """Reciprocal Rank Fusion over N result lists. Returns deduplicated results ordered by RRF score."""
+        scores: dict[str, float] = {}
+        by_id: dict[str, SearchResult] = {}
+        for result_list in result_lists:
+            for rank, r in enumerate(result_list):
+                scores[r.id] = scores.get(r.id, 0) + 1 / (k + rank + 1)
+                by_id.setdefault(r.id, r)
+        ordered = sorted(by_id.values(), key=lambda r: scores[r.id], reverse=True)
+        for r in ordered:
+            r.score = scores[r.id]
+        return ordered
+
     def _rrf_fuse(
         self,
         fts: list[SearchResult],
@@ -375,20 +501,7 @@ class SearchIndex:
         k: int = 60,
     ) -> list[SearchResult]:
         """Reciprocal Rank Fusion. Returns deduplicated results ordered by RRF score."""
-        scores: dict[str, float] = {}
-        by_id: dict[str, SearchResult] = {}
-
-        for rank, r in enumerate(fts):
-            scores[r.id] = scores.get(r.id, 0) + 1 / (k + rank + 1)
-            by_id[r.id] = r
-        for rank, r in enumerate(vec):
-            scores[r.id] = scores.get(r.id, 0) + 1 / (k + rank + 1)
-            by_id.setdefault(r.id, r)
-
-        ordered = sorted(by_id.values(), key=lambda r: scores[r.id], reverse=True)
-        for r in ordered:
-            r.score = scores[r.id]  # write RRF score back so _temporal_rerank uses it
-        return ordered
+        return self._rrf_fuse_multi([fts, vec], k=k)
 
     def search(
         self,
@@ -397,7 +510,7 @@ class SearchIndex:
         source_type: str | None = None,
         project: str | None = None,
     ) -> list[SearchResult]:
-        """Hybrid BM25 + optional vector search with RRF fusion."""
+        """3-signal hybrid: BM25 + optional vector + graph expansion, fused via RRF."""
         fts_results = self._fts_search(query, limit * 2, source_type, project)
 
         vec_results: list[SearchResult] = []
@@ -411,12 +524,11 @@ class SearchIndex:
             except Exception:
                 pass  # vec path failure falls back to FTS-only
 
-        if vec_results:
-            fused = self._rrf_fuse(fts_results, vec_results, k=60)
-        else:
-            fused = fts_results
+        seed_ids = list({r.id for r in fts_results[:5]} | {r.id for r in vec_results[:5]})
+        graph_results = self._graph_search(seed_ids, limit)
 
-        return self._temporal_rerank(fused[:limit])
+        fused = self._rrf_fuse_multi([fts_results, vec_results, graph_results], k=60)
+        return self._temporal_rerank(fused[:limit * 2])[:limit]
 
     def touch(self, entry_id: str) -> None:
         """Update last_accessed timestamp and increment access_count."""
