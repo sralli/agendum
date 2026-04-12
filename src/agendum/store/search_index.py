@@ -223,7 +223,8 @@ class SearchIndex:
                 return
 
             placeholders = ",".join("?" * len(entity_ids))
-            shared = conn.execute(f"""
+            shared = conn.execute(
+                f"""
                 SELECT ee.entry_id, COUNT(*) as shared_count
                 FROM entry_entities ee
                 WHERE ee.entity_id IN ({placeholders})
@@ -232,14 +233,19 @@ class SearchIndex:
                 HAVING shared_count >= 2
                 ORDER BY shared_count DESC
                 LIMIT 5
-            """, [*entity_ids, entry_id]).fetchall()
+            """,
+                [*entity_ids, entry_id],
+            ).fetchall()
 
             now = datetime.now(UTC).isoformat()
             for row in shared:
-                conn.execute("""
+                conn.execute(
+                    """
                     INSERT OR REPLACE INTO memory_links(source_id, target_id, link_type, weight, created_at)
                     VALUES (?, ?, 'related', ?, ?)
-                """, (entry_id, row["entry_id"], float(row["shared_count"]), now))
+                """,
+                    (entry_id, row["entry_id"], float(row["shared_count"]), now),
+                )
         except Exception:
             pass  # entity linking is best-effort; never break writes
 
@@ -318,8 +324,19 @@ class SearchIndex:
                 created_at, event_at, superseded, importance, file_mtime)
                VALUES (?, 'learning', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             # source_id = entry_id (same as id) so _file_unchanged(entry_id, mtime) matches correctly
-            (entry_id, entry_id, project, post.content, " ".join(tags),
-             " ".join(str(t) for t in topics_list), created_at, event_at, superseded, importance, mtime),
+            (
+                entry_id,
+                entry_id,
+                project,
+                post.content,
+                " ".join(tags),
+                " ".join(str(t) for t in topics_list),
+                created_at,
+                event_at,
+                superseded,
+                importance,
+                mtime,
+            ),
         )
         self._store_and_link_topics(entry_id, [str(t) for t in topics_list], tags, conn)
         self._try_upsert_vec(entry_id, post.content, conn)
@@ -411,18 +428,22 @@ class SearchIndex:
     def get_links(self, entry_id: str) -> list[tuple[str, str]]:
         """Return [(linked_entry_id, link_type), ...] for the given entry (bidirectional)."""
         conn = self._connect()
-        rows = conn.execute("""
+        rows = conn.execute(
+            """
             SELECT target_id AS linked_id, link_type FROM memory_links WHERE source_id = ?
             UNION
             SELECT source_id AS linked_id, link_type FROM memory_links WHERE target_id = ?
-        """, (entry_id, entry_id)).fetchall()
+        """,
+            (entry_id, entry_id),
+        ).fetchall()
         return [(row["linked_id"], row["link_type"]) for row in rows]
 
     def find_contradiction_candidates(self, min_shared: int = 3) -> list[tuple[str, str, int]]:
         """Find entry pairs sharing min_shared+ entities with different event_at timestamps.
         Returns [(entry_id_a, entry_id_b, shared_count), ...]."""
         conn = self._connect()
-        rows = conn.execute("""
+        rows = conn.execute(
+            """
             SELECT a.entry_id AS id_a, b.entry_id AS id_b, COUNT(*) AS shared
             FROM entry_entities a
             JOIN entry_entities b ON a.entity_id = b.entity_id AND a.entry_id < b.entry_id
@@ -434,7 +455,9 @@ class SearchIndex:
             HAVING shared >= ?
             ORDER BY shared DESC
             LIMIT 20
-        """, (min_shared,)).fetchall()
+        """,
+            (min_shared,),
+        ).fetchall()
         return [(row["id_a"], row["id_b"], row["shared"]) for row in rows]
 
     @staticmethod
@@ -568,7 +591,7 @@ class SearchIndex:
         graph_results = self._graph_search(seed_ids, limit)
 
         fused = self._rrf_fuse_multi([fts_results, vec_results, graph_results], k=60)
-        return self._temporal_rerank(fused[:limit * 2])[:limit]
+        return self._temporal_rerank(fused[: limit * 2])[:limit]
 
     def touch(self, entry_id: str) -> None:
         """Update last_accessed timestamp and increment access_count."""

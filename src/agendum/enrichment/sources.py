@@ -73,9 +73,7 @@ class MemorySource:
         for r in results:
             date = (r.event_at or r.created_at or "")[:10]
             scope = r.project or r.source_id
-            header = (
-                f"[{r.source_type} | {scope} | {date}]" if date else f"[{r.source_type} | {scope}]"
-            )
+            header = f"[{r.source_type} | {scope} | {date}]" if date else f"[{r.source_type} | {scope}]"
             lines.append(f"- {header} {r.content}")
             if r.topics:
                 lines.append(f"  Topics: {', '.join(r.topics)}")
@@ -159,9 +157,7 @@ class LearningsSource:
             proj_label = f"{r.project} | " if r.project else ""
             date_label = f" | {date}" if date else ""
             header = (
-                f"[learning | {proj_label}{tag_str}{date_label}]"
-                if tag_str
-                else f"[learning | {proj_label}{date}]"
+                f"[learning | {proj_label}{tag_str}{date_label}]" if tag_str else f"[learning | {proj_label}{date}]"
             )
             lines.append(f"- {header} {r.content}")
             if r.topics:

@@ -408,8 +408,11 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
                 item_tags = list(item.tags) if item else []
                 for entry in learning_list:
                     learning_id = stores.learnings.add_learning(
-                        _sanitize(entry), item_tags, project=project,
-                        topics=_parse_csv(topics), event_at=event_at,
+                        _sanitize(entry),
+                        item_tags,
+                        project=project,
+                        topics=_parse_csv(topics),
+                        event_at=event_at,
                     )
                     # Keep search index fresh
                     target_dir = (
@@ -508,12 +511,18 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
     @mcp.tool(
         description="Record a learning. Pass 'project' for project-scoped learning, omit for global cross-project learning. Tagged insights enrich future work packages. Use for patterns, gotchas, or conventions. Examples: 'Clerk proxy.ts must be at app/ level' tagged 'auth,clerk,nextjs'. Provide comma-separated key entities, concepts, technologies, and file paths mentioned in the content as `topics` to enable graph-based retrieval linking."
     )
-    def pm_learn(content: str, tags: str = "", topics: str = "", event_at: str = "", source_project: str = "", project: str = "") -> str:
+    def pm_learn(
+        content: str, tags: str = "", topics: str = "", event_at: str = "", source_project: str = "", project: str = ""
+    ) -> str:
         try:
             tag_list = _parse_csv(tags)
             learning_id = stores.learnings.add_learning(
-                content, tag_list, source_project or None, project=project or None,
-                topics=_parse_csv(topics), event_at=event_at,
+                content,
+                tag_list,
+                source_project or None,
+                project=project or None,
+                topics=_parse_csv(topics),
+                event_at=event_at,
             )
             # Keep search index fresh
             target_dir = stores.learnings._project_learnings_dir(project) if project else stores.learnings.learnings_dir
@@ -634,11 +643,15 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
                 replacement_db_id = f"learning:{project}:{replacement_id}" if project else f"learning:{replacement_id}"
                 conn = stores.search_index._connect()
                 from datetime import UTC, datetime
+
                 now = datetime.now(UTC).isoformat()
-                conn.execute("""
+                conn.execute(
+                    """
                     INSERT OR REPLACE INTO memory_links(source_id, target_id, link_type, weight, created_at)
                     VALUES (?, ?, 'supersedes', 1.0, ?)
-                """, (replacement_db_id, db_id, now))
+                """,
+                    (replacement_db_id, db_id, now),
+                )
                 conn.commit()
             return f"Learning {entry_id} superseded."
         except Exception as e:
