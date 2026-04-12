@@ -10,20 +10,42 @@
 
 **Project memory and scoping engine for AI coding agents.**
 
-An [MCP server](https://modelcontextprotocol.io/) that gives any AI agent (Claude Code, Cursor, Windsurf, Cline, OpenCode) persistent project state, scoped work packages, and cross-session continuity.
+AI coding agents are stateless — they forget between sessions, lose decisions, and have no way to scope complex work. agendum is an [MCP server](https://modelcontextprotocol.io/) that gives any agent (Claude Code, Cursor, Windsurf, Cline, and others) persistent project state, bounded work packages, and cross-session continuity.
 
-## Why agendum?
+| Without agendum | With agendum |
+|---|---|
+| Agent forgets everything between sessions | Picks up exactly where it left off |
+| No scope — agent modifies random files | Bounded work packages with file lists, acceptance criteria, constraints |
+| Decisions lost — same mistakes repeated | Decisions and patterns persist in searchable memory |
+| No task ordering — agent picks randomly | Dependency graph with auto-unblocking and priority scoring |
+| Learning locked inside one project | Cross-project learnings carry patterns forward |
 
-AI coding agents are powerful but stateless. They forget what they did last session, lose context between tasks, and have no structured way to scope complex work. agendum fixes this:
+## Quick Start
 
-- **Zero config** — Install it, create a project, start working. Auto-initializes on first tool call.
-- **Session continuity** — An agent picks up exactly where the last one left off. Decisions, progress, and context persist in git-friendly Markdown files.
-- **Scoped work packages** — `pm_next` returns a bounded work package with complexity signals, enriched context (project rules, memory, dependency info, learnings), so the agent knows exactly what to do and what NOT to touch.
-- **Cross-project learning** — Patterns and decisions learned in one project inform work in others. Learnings can be global or project-scoped.
-- **Works with any MCP client** — Claude Code, Cursor, Windsurf, VS Code, Cline, Roo Code, Claude Desktop. Any tool that speaks MCP.
-- **Git-native** — All state is human-readable Markdown + YAML in a `.agendum/` directory. Diff it, commit it, review it in PRs.
+```bash
+pip install agendum                                    # or: uvx agendum
+claude mcp add agendum -- uvx agendum --home serve     # add to Claude Code
+# Done. pm_* tools are now available in your agent.
+```
 
-### Example: What It Looks Like in Claude Code
+Works with any MCP client — [see setup for Cursor, Windsurf, VS Code, and others](#installation).
+
+## How It Works
+
+```mermaid
+flowchart LR
+    A["1. PLAN\nWrite a plan file"] --> B["2. INGEST\npm_ingest → board items"]
+    B --> C["3. SCOPE\npm_next → work package"]
+    C --> D["4. EXECUTE\nAgent implements"]
+    D --> E["5. REPORT\npm_done → decisions, patterns"]
+    E --> C
+    E --> F["6. RESUME\npm_status → pm_next\nnext session"]
+    F --> C
+```
+
+Each `pm_done` records decisions and patterns that enrich future `pm_next` calls — context compounds across sessions.
+
+**Example session:**
 
 ```
 You: I have a plan file for the API rewrite. Ingest it.
@@ -59,31 +81,66 @@ Agent:
   > Next: pm_next("api-rewrite") to continue with newly unblocked tasks
 ```
 
-## Quick Start
+## 14 MCP Tools
 
-```bash
-# 1. Install
-pip install agendum
-# or: uvx agendum --help
+### Setup & Orientation
 
-# 2. Add to Claude Code
-claude mcp add agendum -- uvx agendum --home serve
+| Tool | Purpose |
+|------|---------|
+| `pm_init` | Initialize board directory (optional — auto-initializes on first use) |
+| `pm_project` | Create, list, or get projects |
+| `pm_status` | Dashboard — item counts, recent progress, memory health, suggested next task |
 
-# 3. Start managing projects
-# (in Claude Code, the pm_* tools are now available)
-```
+### Planning & Backlog
+
+| Tool | Purpose |
+|------|---------|
+| `pm_add` | Add an item with type, priority, tags, dependencies, acceptance criteria |
+| `pm_board` | View and filter the project board |
+| `pm_ingest` | Import a Markdown plan file into bounded board items with dependencies |
+
+### Execution Loop
+
+| Tool | Purpose |
+|------|---------|
+| `pm_next` | Get the next scoped work package with complexity signal and enriched context |
+| `pm_done` | Complete an item — record decisions, patterns, learnings; auto-extract from git; auto-unblock dependents |
+| `pm_block` | Report a task as blocked with reason |
+
+### Knowledge & Search
+
+| Tool | Purpose |
+|------|---------|
+| `pm_memory` | Read, write, append, or search project memory (decisions, patterns, project knowledge) |
+| `pm_learn` | Record global or project-scoped learnings with tags and topic entities |
+| `pm_search` | Hybrid search across all knowledge — memory, learnings, completed items |
+| `pm_consolidate` | Clean memory corruption, deduplicate learnings, detect contradictions |
+| `pm_supersede` | Soft-invalidate a learning — excluded from all future searches |
+
+## Hybrid Search
+
+`pm_search` combines three signals to find relevant knowledge across memory, learnings, and completed board items:
+
+- **FTS5 with Porter stemming** — `auth` matches `authentication`, `config` matches `configuration`. Always on, zero config.
+- **Vector search** *(optional)* — Install `agendum[vectors]` to add semantic similarity via `fastembed` + `sqlite-vec`. Activates automatically alongside FTS5.
+- **Entity graph** — Topics and tags form a knowledge graph. Entries sharing 2+ entities are linked automatically. Graph expansion surfaces related knowledge that keyword search misses.
+
+All three signals are fused via Reciprocal Rank Fusion (RRF), then reranked by recency and access frequency. The index rebuilds from Markdown files — no data loss if it gets corrupted.
+
+## Key Capabilities
+
+- **Adaptive context budget** — enrichment scales with task complexity: 4K chars for trivial tasks, up to 10K for large ones
+- **Verification gate** — `pm_done(verified=True)` distinguishes tested from untested completions
+- **Git auto-extract** — `pm_done` reads `git diff` and `git log` automatically when no files are specified
+- **Pluggable enrichment pipeline** — four context sources injected into every work package: project rules (CLAUDE.md/AGENTS.md), memory, dependency context, learnings
+- **Dependency resolution** — topological ordering with cycle detection; dependents unblock automatically when upstream tasks complete
+- **Memory health** — `pm_status` warns about corrupted entries; `pm_consolidate` strips XML fragments, deduplicates, and flags contradictions
+- **Zero config** — auto-initializes on first tool call, derives board name from git remote
+- **Git-native storage** — all state is human-readable Markdown + YAML in `.agendum/`, diffable and committable
 
 ## Installation
 
-### Claude Code
-
-```bash
-claude mcp add agendum -- uvx agendum --home serve
-```
-
-### Cursor
-
-Add to `.cursor/mcp.json` in your project root:
+All MCP clients except VS Code use the same config. Add to the appropriate file:
 
 ```json
 {
@@ -96,183 +153,83 @@ Add to `.cursor/mcp.json` in your project root:
 }
 ```
 
-### Windsurf
+| Client | Config location |
+|--------|-----------------|
+| **Claude Code** | Run: `claude mcp add agendum -- uvx agendum --home serve` |
+| **Cursor** | `.cursor/mcp.json` in project root |
+| **Windsurf** | `~/.codeium/windsurf/mcp_config.json` |
+| **Cline** | Settings › MCP Servers › Edit |
+| **Roo Code** | MCP settings file |
+| **Claude Desktop** | `claude_desktop_config.json` |
 
-Add to `~/.codeium/windsurf/mcp_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "agendum": {
-      "command": "uvx",
-      "args": ["agendum", "--home", "serve"]
-    }
-  }
-}
-```
-
-### VS Code (GitHub Copilot)
-
-Add to `.vscode/mcp.json` in your project root:
-
-```json
-{
-  "servers": {
-    "agendum": {
-      "command": "uvx",
-      "args": ["agendum", "--home", "serve"]
-    }
-  }
-}
-```
-
-### Cline
-
-Add to your Cline MCP settings (Settings > MCP Servers > Edit):
-
-```json
-{
-  "mcpServers": {
-    "agendum": {
-      "command": "uvx",
-      "args": ["agendum", "--home", "serve"]
-    }
-  }
-}
-```
-
-### Roo Code
-
-Add to your Roo Code MCP settings:
-
-```json
-{
-  "mcpServers": {
-    "agendum": {
-      "command": "uvx",
-      "args": ["agendum", "--home", "serve"]
-    }
-  }
-}
-```
-
-### Claude Desktop
-
-Add to your `claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "agendum": {
-      "command": "uvx",
-      "args": ["agendum", "--home", "serve"]
-    }
-  }
-}
-```
+> **VS Code (GitHub Copilot):** Uses `"servers"` instead of `"mcpServers"`. Add to `.vscode/mcp.json`:
+> ```json
+> {
+>   "servers": {
+>     "agendum": {
+>       "command": "uvx",
+>       "args": ["agendum", "--home", "serve"]
+>     }
+>   }
+> }
+> ```
 
 ### CLI (standalone)
 
 ```bash
 pip install agendum
-# or: uvx agendum --help
-
-agendum init                                    # Initialize board
-agendum project create my-app                   # Create a project
-agendum status                                  # Dashboard overview
+agendum project create my-app   # Create a project
+agendum status                  # Dashboard overview
+agendum next my-app             # Suggest next task
 ```
 
-## Features
+## Storage Layout
 
-### 11 MCP Tools
-
-| Tool | Purpose |
-|------|---------|
-| `pm_init` | Initialize agendum board directory (optional — auto-initializes on first use) |
-| `pm_project` | Create, list, or get projects |
-| `pm_status` | Board overview — item counts, recent progress, suggested next task |
-| `pm_add` | Add a board item to a project |
-| `pm_board` | View and filter the project board |
-| `pm_ingest` | Import a plan file into bounded board items with dependencies |
-| `pm_next` | Get next scoped work package with complexity signal and enriched context |
-| `pm_done` | Complete an item, record decisions, patterns, and learnings. Supports verification gate and git auto-extract |
-| `pm_block` | Report a task as blocked with reason |
-| `pm_memory` | Read, write, append, or search project memory |
-| `pm_learn` | Record cross-project or project-scoped learnings |
-
-### Key Capabilities
-
-- **Zero-config** — auto-initializes on first tool call, no `pm_init` required
-- **Plan ingestion** — `pm_ingest` reads a plan file and creates bounded board items with dependencies
-- **Scoped work packages** — `pm_next` returns enriched context (project rules, memory, dependency info, project learnings)
-- **Complexity signals** — work packages include complexity level (trivial/small/medium/large) for scoping
-- **Adaptive context** — enrichment budget scales with task complexity (4K chars for trivial, 10K for large)
-- **Verification gate** — `pm_done(verified=True)` distinguishes tested from untested completions
-- **Auto-extract** — `pm_done` reads `git diff` and `git log` automatically when no files specified
-- **Project-scoped learnings** — `pm_learn(project="x")` stores learnings that enrich future work packages for that project
-- **Cross-project learnings** — global patterns discovered in one project inform work in others
-- **Cross-session continuity** — pick up exactly where you left off
-- **Decision tracking** — `pm_done` captures decisions and patterns for future sessions
-- **Dependency resolution** — topological ordering, auto-unblocking when dependencies complete
-- **Enrichment pipeline** — pluggable context sources (project rules, memory, dependencies, project learnings)
-- **Git-native** — all state is Markdown + YAML, diffable and committable
-
-## How It Works
-
-All state is stored as human-readable Markdown files with YAML frontmatter:
+All state lives in `~/.agendum/` (or `.agendum/` in your project if you prefer local storage):
 
 ```
 ~/.agendum/
+├── .cache/
+│   └── search.db               # FTS5 + vector search index (auto-rebuilt)
 ├── config.yaml
 ├── projects/
-│   ├── webapp/
-│   │   ├── project.yaml         # Project metadata
-│   │   ├── board/
-│   │   │   ├── item-001.md      # Markdown + YAML frontmatter
-│   │   │   └── item-002.md
-│   │   └── learnings/           # Project-scoped learnings
-│   │       └── learning-001.md
-│   └── personal/
-│       └── board/...
+│   └── webapp/
+│       ├── project.yaml         # Project metadata
+│       ├── board/
+│       │   ├── item-001.md      # Markdown + YAML frontmatter
+│       │   └── item-002.md
+│       └── learnings/           # Project-scoped learnings
+│           └── learning-001.md
 ├── learnings/                   # Cross-project learnings
-│   └── learnings.md
+│   └── learning-001.md
 └── memory/
-    ├── project.md               # Shared learnings
     ├── decisions.md             # Key decisions + rationale
     └── patterns.md              # Discovered conventions
-```
-
-### The Flow
-
-```
-1. PLAN (your agent)  Write or generate a plan file
-2. INGEST (agendum)   pm_ingest reads plan → creates bounded board items
-3. SCOPE (agendum)    pm_next returns scoped work package with context
-4. EXECUTE (your agent) Work within the scoped package
-5. REPORT (agendum)   pm_done records completion, decisions, patterns
-6. RESUME (agendum)   Next session: pm_status → pm_next → continue
 ```
 
 ## Architecture
 
 ```
 src/agendum/
-├── server.py             # MCP server wiring (FastMCP)
-├── config.py             # Shared configuration
-├── models.py             # Pydantic models (BoardItem, WorkPackage)
-├── tools.py              # 11 MCP tools
+├── server.py              # MCP server wiring (FastMCP)
+├── tools.py               # 14 MCP tools
+├── models.py              # Pydantic models (BoardItem, WorkPackage, SearchResult)
 ├── task_graph.py          # Dependency resolution + topological levels
-├── cli.py                # CLI interface
+├── config.py              # Shared configuration
+├── env_context.py         # Git diff/log auto-extraction
+├── cli.py                 # CLI interface
 ├── enrichment/
-│   ├── pipeline.py       # ContextEnricher, ContextSource protocol
-│   └── sources.py        # ProjectRulesSource, MemorySource, DependencySource, ProjectLearningsSource
+│   ├── pipeline.py        # ContextEnricher, budget allocation
+│   └── sources.py         # ProjectRules, Memory, Dependency, Learnings sources
 └── store/
-    ├── locking.py        # get_lock() + atomic_write() concurrency primitives
-    ├── board_store.py    # BoardItem CRUD
-    ├── board_format.py   # Markdown ↔ BoardItem serialization
-    ├── project_store.py  # Project metadata
-    ├── memory_store.py   # Scoped memory storage
-    └── learnings_store.py # Global and project-scoped learnings
+    ├── board_store.py     # BoardItem CRUD
+    ├── board_format.py    # Markdown <-> BoardItem serialization
+    ├── project_store.py   # Project metadata
+    ├── memory_store.py    # Scoped memory storage
+    ├── learnings_store.py # Global and project-scoped learnings
+    ├── search_index.py    # FTS5 + vector + entity graph + RRF
+    ├── embedding.py       # Lazy fastembed wrapper (optional)
+    └── locking.py         # get_lock() + atomic_write()
 ```
 
 ## Development
