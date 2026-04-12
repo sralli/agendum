@@ -2,6 +2,7 @@
 
 Gated with pytest.importorskip — skipped (not failed) when deps not installed.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -28,9 +29,7 @@ def test_vec_available(tmp_root: Path) -> None:
 
 def test_semantic_search_finds_similar(tmp_root: Path, learnings_store: LearningsStore) -> None:
     """Semantic query 'database optimization' finds entry about query performance."""
-    learnings_store.add_learning(
-        "Use EXPLAIN ANALYZE to optimize slow SQL queries.", tags=["db"]
-    )
+    learnings_store.add_learning("Use EXPLAIN ANALYZE to optimize slow SQL queries.", tags=["db"])
     idx = SearchIndex(tmp_root)
     idx.rebuild(incremental=False)
     results = idx.search("database optimization")

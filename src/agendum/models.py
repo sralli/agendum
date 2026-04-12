@@ -129,7 +129,7 @@ class WorkPackage(BaseModel):
 class SearchResult(BaseModel):
     id: str
     source_type: str  # 'memory', 'learning', 'board_item'
-    source_id: str    # 'decisions', 'learning-001', etc.
+    source_id: str  # 'decisions', 'learning-001', etc.
     project: str = ""
     content: str
     tags: list[str] = Field(default_factory=list)

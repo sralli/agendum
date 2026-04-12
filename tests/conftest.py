@@ -58,6 +58,7 @@ async def v2_server(tmp_path):
         def search_index(self):
             if self._search_index is None:
                 from agendum.store.search_index import SearchIndex
+
                 self._search_index = SearchIndex(self._root)
                 self._search_index.ensure_fresh()
             return self._search_index

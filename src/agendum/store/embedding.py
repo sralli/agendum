@@ -1,4 +1,5 @@
 """Lazy singleton FastEmbed wrapper. Never loaded on import or server start."""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -21,6 +22,7 @@ class EmbeddingModel:
         if cls._instance is None:
             try:
                 from fastembed import TextEmbedding
+
                 cls._instance = cls(TextEmbedding("BAAI/bge-small-en-v1.5"))
             except ImportError:
                 return None

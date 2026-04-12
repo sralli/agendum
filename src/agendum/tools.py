@@ -14,14 +14,14 @@ from agendum.task_graph import (
 )
 
 _XML_NOISE = re.compile(
-    r'</?(?:invoke|parameter|decisions|patterns|antml:\w+)[^>]*>',
+    r"</?(?:invoke|parameter|decisions|patterns|antml:\w+)[^>]*>",
     re.IGNORECASE,
 )
 
 
 def _sanitize(text: str) -> str:
     """Strip XML/tool-call fragments that leak into memory fields."""
-    return _XML_NOISE.sub('', text).strip()
+    return _XML_NOISE.sub("", text).strip()
 
 
 def _parse_csv(value: str) -> list[str]:
@@ -157,8 +157,7 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
             global_learnings = stores.learnings.list_learnings()
             proj_learnings = stores.learnings.list_project_learnings(project) if project else []
             corrupt = sum(
-                1 for line in (decisions_content + "\n" + patterns_content).splitlines()
-                if _XML_NOISE.search(line)
+                1 for line in (decisions_content + "\n" + patterns_content).splitlines() if _XML_NOISE.search(line)
             )
             lines.append(
                 f"\n**Memory:** {dec_count} decisions · {pat_count} patterns"
@@ -406,19 +405,14 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
                 item = stores.board.get_item(project, item_id)
                 item_tags = list(item.tags) if item else []
                 for entry in learning_list:
-                    learning_id = stores.learnings.add_learning(
-                        _sanitize(entry), item_tags, project=project
-                    )
+                    learning_id = stores.learnings.add_learning(_sanitize(entry), item_tags, project=project)
                     # Keep search index fresh
                     target_dir = (
-                        stores.learnings._project_learnings_dir(project)
-                        if project else stores.learnings.learnings_dir
+                        stores.learnings._project_learnings_dir(project) if project else stores.learnings.learnings_dir
                     )
                     learning_path = target_dir / f"{learning_id}.md"
                     if learning_path.exists():
-                        stores.search_index.upsert_learning(
-                            learning_path, project or "", learning_path.stat().st_mtime
-                        )
+                        stores.search_index.upsert_learning(learning_path, project or "", learning_path.stat().st_mtime)
 
             # Resolve completions — unblock dependents
             all_items = stores.board.list_items(project)
@@ -516,15 +510,10 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
                 content, tag_list, source_project or None, project=project or None
             )
             # Keep search index fresh
-            target_dir = (
-                stores.learnings._project_learnings_dir(project)
-                if project else stores.learnings.learnings_dir
-            )
+            target_dir = stores.learnings._project_learnings_dir(project) if project else stores.learnings.learnings_dir
             learning_path = target_dir / f"{learning_id}.md"
             if learning_path.exists():
-                stores.search_index.upsert_learning(
-                    learning_path, project or "", learning_path.stat().st_mtime
-                )
+                stores.search_index.upsert_learning(learning_path, project or "", learning_path.stat().st_mtime)
             scope_label = f"project '{project}'" if project else "global"
             return (
                 f"Learning {learning_id} added ({scope_label})."
@@ -576,9 +565,7 @@ def register(mcp, stores, enricher) -> None:  # noqa: C901
                     clean_text = "\n".join(clean_lines)
                     stores.memory.write(scope, clean_text)
                     scope_path = stores.memory._scope_path(scope)
-                    stores.search_index.upsert_memory(
-                        scope, clean_text, scope_path.stat().st_mtime
-                    )
+                    stores.search_index.upsert_memory(scope, clean_text, scope_path.stat().st_mtime)
                     changes.append(f"Stripped {removed} corrupted line(s) from '{scope}'")
 
             # Find near-duplicate learnings

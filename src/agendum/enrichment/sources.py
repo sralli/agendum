@@ -158,8 +158,7 @@ class LearningsSource:
         learnings_text = "\n".join(lines)
         existing = package.memory_context
         combined = (
-            f"{existing}\n\n**Learnings:**\n{learnings_text}"
-            if existing else f"**Learnings:**\n{learnings_text}"
+            f"{existing}\n\n**Learnings:**\n{learnings_text}" if existing else f"**Learnings:**\n{learnings_text}"
         )
         pointers = list(package.pointers)
         pointers.append(f'pm_learn(project="{project}") for project-specific learnings')

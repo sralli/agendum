@@ -428,10 +428,7 @@ async def test_pm_consolidate_strips_xml_corruption(v2_server):
     stores.project.init_board("test")
 
     # Seed decisions with XML corruption
-    stores.memory.write(
-        "decisions",
-        "- Use PostgreSQL\n<invoke>some_tool</invoke>\n- REST over GraphQL"
-    )
+    stores.memory.write("decisions", "- Use PostgreSQL\n<invoke>some_tool</invoke>\n- REST over GraphQL")
 
     result = await call(mcp, "pm_consolidate")
     assert "corrupted" in result.lower() or "stripped" in result.lower()
@@ -449,11 +446,7 @@ async def test_pm_supersede_excludes_from_search(v2_server):
     stores.project.init_board("test")
 
     # Add a learning via pm_learn
-    await call(
-        mcp, "pm_learn",
-        content="Deprecated Celery approach for background tasks.",
-        tags="celery,deprecated"
-    )
+    await call(mcp, "pm_learn", content="Deprecated Celery approach for background tasks.", tags="celery,deprecated")
     # The learning is learning-001 — confirm it appears in search
     results_before = await call(mcp, "pm_search", query="celery deprecated")
     lower = results_before.lower()

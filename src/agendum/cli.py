@@ -219,6 +219,7 @@ def memory() -> None:
 def cleanup(ctx: click.Context) -> None:
     """Strip XML corruption from decisions.md and patterns.md."""
     from agendum.tools import _XML_NOISE
+
     root = ctx.obj["root"]
     memory_dir = root / "memory"
     cleaned_total = 0
@@ -248,6 +249,7 @@ def cleanup(ctx: click.Context) -> None:
 def reindex(ctx: click.Context) -> None:
     """Rebuild the FTS5 search index from markdown files."""
     from agendum.store.search_index import SearchIndex
+
     root = ctx.obj["root"]
     idx = SearchIndex(root)
     idx.db_path.unlink(missing_ok=True)  # force full rebuild

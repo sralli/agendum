@@ -124,8 +124,6 @@ def test_rebuild_preserves_superseded_from_frontmatter(idx: SearchIndex, learnin
 
     # Confirm DB flag is set
     conn = idx._connect()
-    row = conn.execute(
-        "SELECT superseded FROM entries WHERE id=?", (f"learning:{lid}",)
-    ).fetchone()
+    row = conn.execute("SELECT superseded FROM entries WHERE id=?", (f"learning:{lid}",)).fetchone()
     assert row is not None
     assert row[0] == 1

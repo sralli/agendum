@@ -1,4 +1,5 @@
 """FTS5 search index — derived from markdown files, fully rebuildable."""
+
 from __future__ import annotations
 
 import sqlite3
@@ -24,9 +25,7 @@ class SearchIndex:
         if self._conn is not None:
             return self._conn
         if sqlite3.sqlite_version_info < (3, 9, 0):
-            raise RuntimeError(
-                f"FTS5 requires SQLite >= 3.9.0, found {sqlite3.sqlite_version}"
-            )
+            raise RuntimeError(f"FTS5 requires SQLite >= 3.9.0, found {sqlite3.sqlite_version}")
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path))
         conn.row_factory = sqlite3.Row
@@ -78,6 +77,7 @@ class SearchIndex:
         """Try to load sqlite-vec extension. Fails silently if unavailable."""
         try:
             import sqlite_vec
+
             conn.enable_load_extension(True)
             sqlite_vec.load(conn)
             conn.enable_load_extension(False)
@@ -159,9 +159,7 @@ class SearchIndex:
     def _file_unchanged(self, file_key: str, current_mtime: float) -> bool:
         """True if ANY entry with source_id matching file_key has stored mtime == current."""
         conn = self._connect()
-        row = conn.execute(
-            "SELECT file_mtime FROM entries WHERE source_id = ? LIMIT 1", (file_key,)
-        ).fetchone()
+        row = conn.execute("SELECT file_mtime FROM entries WHERE source_id = ? LIMIT 1", (file_key,)).fetchone()
         return row is not None and abs(row[0] - current_mtime) < 0.001
 
     def _index_memory_scope(self, scope: str, content: str, mtime: float) -> None:
@@ -189,6 +187,7 @@ class SearchIndex:
     def _index_learning_file(self, path: Path, project: str, mtime: float) -> None:
         """Upsert a single learning-*.md file (frontmatter format)."""
         import frontmatter
+
         post = frontmatter.load(str(path))
         meta = dict(post.metadata)
         learning_id = meta.get("id", path.stem)
@@ -211,9 +210,7 @@ class SearchIndex:
         self._index_memory_scope(scope, content, file_mtime)
         self._connect().commit()
 
-    def upsert_learning(
-        self, path: Path, project: str, file_mtime: float
-    ) -> None:
+    def upsert_learning(self, path: Path, project: str, file_mtime: float) -> None:
         """Upsert a single learning file by path after add_learning writes it."""
         self._index_learning_file(path, project, file_mtime)
         self._connect().commit()
@@ -300,6 +297,7 @@ class SearchIndex:
     ) -> list[SearchResult]:
         """BM25-ranked FTS5 search. Returns SearchResult list ordered best-first."""
         from agendum.models import SearchResult
+
         conn = self._connect()
         clauses = ["entries_fts MATCH ?"]
         params: list = [query]
@@ -323,18 +321,20 @@ class SearchIndex:
         rows = conn.execute(sql, params).fetchall()
         results = []
         for row in rows:
-            results.append(SearchResult(
-                id=row["id"],
-                source_type=row["source_type"],
-                source_id=row["source_id"],
-                project=row["project"],
-                content=row["content"],
-                tags=[t for t in row["tags"].split() if t],
-                score=float(row["rank"]),
-                created_at=row["created_at"],
-                last_accessed=row["last_accessed"],
-                access_count=row["access_count"],
-            ))
+            results.append(
+                SearchResult(
+                    id=row["id"],
+                    source_type=row["source_type"],
+                    source_id=row["source_id"],
+                    project=row["project"],
+                    content=row["content"],
+                    tags=[t for t in row["tags"].split() if t],
+                    score=float(row["rank"]),
+                    created_at=row["created_at"],
+                    last_accessed=row["last_accessed"],
+                    access_count=row["access_count"],
+                )
+            )
         return results
 
     def _vec_search(
@@ -348,6 +348,7 @@ class SearchIndex:
         import sqlite_vec
 
         from agendum.models import SearchResult
+
         conn = self._connect()
 
         # vec0 does NOT support WHERE clauses in the MATCH expression.
@@ -378,18 +379,20 @@ class SearchIndex:
         rows = conn.execute(sql, params).fetchall()
         results = []
         for row in rows:
-            results.append(SearchResult(
-                id=row["id"],
-                source_type=row["source_type"],
-                source_id=row["source_id"],
-                project=row["project"],
-                content=row["content"],
-                tags=[t for t in row["tags"].split() if t],
-                score=0.0,  # distance not used for scoring; RRF handles ranking
-                created_at=row["created_at"],
-                last_accessed=row["last_accessed"],
-                access_count=row["access_count"],
-            ))
+            results.append(
+                SearchResult(
+                    id=row["id"],
+                    source_type=row["source_type"],
+                    source_id=row["source_id"],
+                    project=row["project"],
+                    content=row["content"],
+                    tags=[t for t in row["tags"].split() if t],
+                    score=0.0,  # distance not used for scoring; RRF handles ranking
+                    created_at=row["created_at"],
+                    last_accessed=row["last_accessed"],
+                    access_count=row["access_count"],
+                )
+            )
         return results
 
     def _rrf_fuse(
@@ -428,11 +431,10 @@ class SearchIndex:
         if self._vec_available:
             try:
                 from agendum.store.embedding import EmbeddingModel
+
                 model = EmbeddingModel.get()
                 if model is not None:
-                    vec_results = self._vec_search(
-                        model.encode(query), limit * 2, source_type, project
-                    )
+                    vec_results = self._vec_search(model.encode(query), limit * 2, source_type, project)
             except Exception:
                 pass  # vec path failure falls back to FTS-only
 
