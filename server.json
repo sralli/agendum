@@ -2,17 +2,17 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.sralli/agendum",
   "title": "Agendum",
-  "description": "Project memory and scoping engine for AI coding agents",
+  "description": "AI agent memory: task tracking, scoped work packages, decisions, and cross-session continuity",
   "repository": {
     "url": "https://github.com/sralli/agendum",
     "source": "github"
   },
-  "version": "0.3.2",
+  "version": "0.3.3",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "agendum",
-      "version": "0.3.2",
+      "version": "0.3.3",
       "transport": {
         "type": "stdio"
       }
