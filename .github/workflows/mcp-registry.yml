@@ -18,6 +18,22 @@ jobs:
         run: |
           curl -sSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
 
+      - name: Wait for PyPI package to be available
+        run: |
+          VERSION=$(python3 -c "import tomllib; print(tomllib.loads(open('pyproject.toml').read())['project']['version'])")
+          echo "Waiting for agendum $VERSION on PyPI..."
+          for i in $(seq 1 20); do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "https://pypi.org/pypi/agendum/$VERSION/json")
+            if [ "$STATUS" = "200" ]; then
+              echo "Package available on PyPI"
+              exit 0
+            fi
+            echo "Attempt $i/20: not yet (status: $STATUS), waiting 30s..."
+            sleep 30
+          done
+          echo "Timed out waiting for PyPI after 10 minutes"
+          exit 1
+
       - name: Authenticate to MCP Registry
         run: ./mcp-publisher login github-oidc
 
