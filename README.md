@@ -34,12 +34,12 @@ Works with any MCP client — [see setup for Cursor, Windsurf, VS Code, and othe
 
 ```mermaid
 flowchart LR
-    A["1. PLAN\nWrite a plan file"] --> B["2. INGEST\npm_ingest → board items"]
-    B --> C["3. SCOPE\npm_next → work package"]
-    C --> D["4. EXECUTE\nAgent implements"]
-    D --> E["5. REPORT\npm_done → decisions, patterns"]
-    E --> C
-    E --> F["6. RESUME\npm_status → pm_next\nnext session"]
+    A["PLAN\nwrite plan file"] --> B["pm_ingest\nboard items + deps"]
+    B --> C["pm_next\nwork package + context"]
+    C --> D["EXECUTE\nagent implements"]
+    D --> E["pm_done\ndecisions + patterns"]
+    E -->|next task| C
+    E -->|new session| F["pm_status\nresume context"]
     F --> C
 ```
 
